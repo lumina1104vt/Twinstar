@@ -1,5 +1,6 @@
 package com.lumina.twinstar.algorithm.planning;
 
+import com.lumina.twinstar.algorithm.model.Deadline;
 import com.lumina.twinstar.algorithm.model.Rational;
 import org.jetbrains.annotations.Nullable;
 
@@ -15,10 +16,15 @@ public final class ExactSimplex {
 
     /** Is there x ≥ 0 with A x ≥ b? */
     public static boolean feasible(Rational[][] a, Rational[] b) {
+        return feasible(a, b, Deadline.NONE);
+    }
+
+    /** As above; throws {@link Deadline.PlanTimeoutException} past the hard limit of {@code dl}. */
+    public static boolean feasible(Rational[][] a, Rational[] b, Deadline dl) {
         int n = a.length == 0 ? 0 : a[0].length;
         Rational[] zero = new Rational[n];
         java.util.Arrays.fill(zero, Rational.ZERO);
-        return minimize(zero, a, b) != null;
+        return minimize(zero, a, b, dl) != null;
     }
 
     /**
@@ -26,6 +32,11 @@ public final class ExactSimplex {
      * use here, so unbounded does not happen).
      */
     public static Rational @Nullable [] minimize(Rational[] c, Rational[][] a, Rational[] b) {
+        return minimize(c, a, b, Deadline.NONE);
+    }
+
+    /** As above; throws {@link Deadline.PlanTimeoutException} past the hard limit of {@code dl}. */
+    public static Rational @Nullable [] minimize(Rational[] c, Rational[][] a, Rational[] b, Deadline dl) {
         int m = a.length;
         int n = c.length;
         if (m == 0) {
@@ -53,7 +64,7 @@ public final class ExactSimplex {
         Rational[] cost1 = new Rational[cols];
         for (int j = 0; j < cols; j++)
             cost1[j] = j >= n + m ? Rational.ONE : Rational.ZERO;
-        if (!run(t, basis, cost1, cols))
+        if (!run(t, basis, cost1, cols, dl))
             return null;
         Rational value = Rational.ZERO;
         for (int i = 0; i < m; i++)
@@ -66,7 +77,7 @@ public final class ExactSimplex {
                 continue;
             for (int j = 0; j < n + m; j++)
                 if (!t[i][j].isZero()) {
-                    pivot(t, basis, i, j, cols);
+                    pivot(t, basis, i, j, cols, dl);
                     break;
                 }
         }
@@ -75,7 +86,7 @@ public final class ExactSimplex {
         Rational[] cost2 = new Rational[cols];
         for (int j = 0; j < cols; j++)
             cost2[j] = j < n ? c[j] : Rational.ZERO;
-        if (!run(t, basis, cost2, n + m))
+        if (!run(t, basis, cost2, n + m, dl))
             return null;
         Rational[] x = new Rational[n];
         java.util.Arrays.fill(x, Rational.ZERO);
@@ -86,7 +97,7 @@ public final class ExactSimplex {
     }
 
     /** Pivots to optimality; only columns below {@code enterLimit} may enter. False = unbounded. */
-    private static boolean run(Rational[][] t, int[] basis, Rational[] cost, int enterLimit) {
+    private static boolean run(Rational[][] t, int[] basis, Rational[] cost, int enterLimit, Deadline dl) {
         int m = t.length;
         int cols = t[0].length - 1;
         for (int it = 0; it < MAX_PIVOTS; it++) {
@@ -94,6 +105,7 @@ public final class ExactSimplex {
             for (int j = 0; j < enterLimit; j++) {
                 if (isBasic(basis, j))
                     continue;
+                dl.checkHard();
                 Rational rc = cost[j];
                 for (int i = 0; i < m; i++)
                     if (!t[i][j].isZero())
@@ -119,7 +131,7 @@ public final class ExactSimplex {
             }
             if (leave < 0)
                 return false;
-            pivot(t, basis, leave, enter, cols);
+            pivot(t, basis, leave, enter, cols, dl);
         }
         return true;
     }
@@ -131,13 +143,14 @@ public final class ExactSimplex {
         return false;
     }
 
-    private static void pivot(Rational[][] t, int[] basis, int row, int col, int cols) {
+    private static void pivot(Rational[][] t, int[] basis, int row, int col, int cols, Deadline dl) {
         Rational p = t[row][col];
         for (int j = 0; j <= cols; j++)
             t[row][j] = t[row][j].div(p);
         for (int i = 0; i < t.length; i++) {
             if (i == row || t[i][col].isZero())
                 continue;
+            dl.checkHard();
             Rational f = t[i][col];
             for (int j = 0; j <= cols; j++)
                 if (!t[row][j].isZero())

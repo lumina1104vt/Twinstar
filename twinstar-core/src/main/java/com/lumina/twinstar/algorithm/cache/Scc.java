@@ -12,6 +12,12 @@ import com.lumina.twinstar.algorithm.model.SccKind;
  * Immutable.
  */
 public final class Scc {
+    /**
+     * Loops with more members than this are "big": exact fractions (a dense simplex) do not finish on
+     * them, so they are iterated in integers instead. Smaller loops are solved exactly.
+     */
+    public static final int EXACT_LIMIT = 80;
+
     public final int index;
     private final int[] members;            // item ids, all on the same level
     private final int[] policy;             // parallel to members: the pattern each member uses
@@ -22,6 +28,8 @@ public final class Scc {
     private final AmountMap[] seedOptions;  // every rotation's seeds, fewest first; [0] = seedItems
     /** net[i][j] = how much of members[i] one run of patterns[j] adds (outputs − consumed inputs), exact. */
     private final Rational[][] net;
+    /** item → index in {@link #members}; only for big loops, whose members are too many to scan */
+    private final java.util.Map<Integer, Integer> memberAt;
 
     Scc(int index, int[] members, int[] policy, int[] patterns, SccKind kind,
         int[] seedItems, Amount[] seedAmounts, AmountMap[] seedOptions, Rational[][] net) {
@@ -34,6 +42,13 @@ public final class Scc {
         this.seedAmounts = seedAmounts;
         this.seedOptions = seedOptions;
         this.net = net;
+        if (members.length > EXACT_LIMIT) {
+            memberAt = new java.util.HashMap<>();
+            for (int i = 0; i < members.length; i++)
+                memberAt.put(members[i], i);
+        } else {
+            memberAt = null;
+        }
     }
 
     /** Java memory of this cycle (see {@link com.lumina.twinstar.algorithm.model.Mem}). */
@@ -71,6 +86,8 @@ public final class Scc {
 
     /** Index of {@code item} in the member list, or −1. */
     public int memberIndex(int item) {
+        if (memberAt != null)
+            return memberAt.getOrDefault(item, -1);
         for (int i = 0; i < members.length; i++)
             if (members[i] == item)
                 return i;

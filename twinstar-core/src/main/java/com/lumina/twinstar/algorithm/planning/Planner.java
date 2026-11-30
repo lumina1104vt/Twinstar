@@ -39,6 +39,7 @@ public final class Planner {
                     result = second;
             }
         }
+        result.orderPlan(target, amount);
         return result.toPlan(target, amount);
     }
 

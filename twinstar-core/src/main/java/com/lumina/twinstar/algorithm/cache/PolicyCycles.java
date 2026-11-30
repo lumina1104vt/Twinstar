@@ -555,12 +555,63 @@ final class PolicyCycles {
     private record Seeds(List<AmountMap> options, AmountMap best, boolean growth) {
     }
 
+    /**
+     * The patterns of a big loop so that each comes after the ones that feed it, as far as a loop
+     * allows: next is always the pattern with the fewest member inputs nobody before it makes (among
+     * equals, the one more patterns wait for).
+     */
+    private int[] feedingOrder(int[] pats, Set<Integer> members) {
+        int n = pats.length;
+        Map<Integer, List<Integer>> users = new HashMap<>();
+        int[] unfed = new int[n];
+        for (int j = 0; j < n; j++) {
+            Pattern p = layer.patterns.get(pats[j]);
+            Set<Integer> in = new java.util.HashSet<>();
+            for (int s = 0; s < p.inputCount(); s++)
+                if (members.contains(p.inputItem(s)) && in.add(p.inputItem(s)))
+                    users.computeIfAbsent(p.inputItem(s), key -> new ArrayList<>()).add(j);
+            unfed[j] = in.size();
+        }
+        int[] weight = new int[n];
+        for (int j = 0; j < n; j++) {
+            Pattern p = layer.patterns.get(pats[j]);
+            for (int o = 0; o < p.outputCount(); o++)
+                weight[j] += users.getOrDefault(p.outputItem(o), List.of()).size();
+        }
+        boolean[] placed = new boolean[n];
+        Set<Integer> made = new java.util.HashSet<>();
+        int[] order = new int[n];
+        for (int at = 0; at < n; at++) {
+            int next = -1;
+            for (int j = 0; j < n; j++)
+                if (!placed[j] && (next < 0 || unfed[j] < unfed[next] || (unfed[j] == unfed[next] && weight[j] > weight[next])))
+                    next = j;
+            placed[next] = true;
+            order[at] = pats[next];
+            Pattern p = layer.patterns.get(pats[next]);
+            for (int o = 0; o < p.outputCount(); o++) {
+                int y = p.outputItem(o);
+                if (members.contains(y) && !p.isByproduct(o) && made.add(y))
+                    for (int j : users.getOrDefault(y, List.of()))
+                        unfed[j]--;
+            }
+        }
+        return order;
+    }
+
     private Seeds seeds(int[] pats, Set<Integer> members) {
         AmountMap bestSeeds = null;
         Amount bestTotal = null;
         boolean growth = false;
         List<AmountMap> options = new ArrayList<>();
-        for (int r = 0; r < pats.length; r++) {
+        Set<String> seen = new java.util.HashSet<>();
+        // a big loop: one round in feeding order, so only what the loop feeds back is needed up front
+        // (every rotation of an arbitrary order would ask for most members, and cost quadratic time)
+        boolean big = pats.length > Scc.EXACT_LIMIT;
+        if (big)
+            pats = feedingOrder(pats, members);
+        int rotations = big ? 1 : pats.length;
+        for (int r = 0; r < rotations; r++) {
             Amount[] runs = roundRuns(pats, r, members);
             AmountMap seeds = new AmountMap();
             AmountMap inv = new AmountMap();
@@ -585,7 +636,7 @@ final class PolicyCycles {
                         inv.add(p.outputItem(o), p.outputAmount(o).mul(runs[t]));
             }
             Amount total = seeds.total();
-            if (options.stream().noneMatch(o -> o.toString().equals(seeds.toString())))
+            if (seen.add(seeds.toString()))
                 options.add(seeds);
             if (bestTotal == null || total.compareTo(bestTotal) < 0) {
                 bestTotal = total;
@@ -668,7 +719,9 @@ final class PolicyCycles {
             bLog[i] = b;
         }
         if (!external) {
-            setAll(group, LogMath.INF);     // a loop with no outside source at all cannot be made
+            // nothing from outside: either it grows (1 grain → 7 grain), and then costs nothing once
+            // a seed is there (priceUnseeded raises it when none is), or it cannot be made at all
+            setAll(group, grows(a) ? LogMath.ZERO : LogMath.INF);
             return;
         }
         double l0 = LogMath.ZERO;
@@ -706,6 +759,27 @@ final class PolicyCycles {
             }
         for (int i = 0; i < k; i++)
             layer.logCost[group[i]] = c[i] <= 0 ? LogMath.ZERO : Math.log10(c[i]) + l0;
+    }
+
+    /**
+     * A round of the loop eats less of itself than it makes (spectral radius of {@code a} below 1):
+     * then, and only then, (I − A) x = 1 has a solution with every x positive.
+     */
+    private static boolean grows(double[][] a) {
+        int k = a.length;
+        double[][] mtx = new double[k][k];
+        for (int i = 0; i < k; i++)
+            for (int j = 0; j < k; j++)
+                mtx[i][j] = (i == j ? 1 : 0) - a[i][j];
+        DenseLu lu = DenseLu.factor(mtx);
+        if (lu == null)
+            return false;
+        double[] ones = new double[k];
+        Arrays.fill(ones, 1);
+        for (double v : lu.solve(ones))
+            if (!(v > 0) || !Double.isFinite(v))
+                return false;
+        return true;
     }
 
     private void setAll(int[] group, double v) {
