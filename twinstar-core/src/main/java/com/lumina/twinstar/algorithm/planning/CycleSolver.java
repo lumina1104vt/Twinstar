@@ -11,10 +11,13 @@ import com.lumina.twinstar.algorithm.model.Rational;
 import org.jetbrains.annotations.Nullable;
 
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 
@@ -38,6 +41,13 @@ public final class CycleSolver {
      * Null if the loop cannot produce that.
      */
     public static Amount @Nullable [] runs(Scc s, Amount[] demand) {
+        return runs(s, demand, Deadline.NONE);
+    }
+
+    /** As above, within {@code dl}. A big loop ({@link Scc#EXACT_LIMIT}) is iterated, not solved. */
+    public static Amount @Nullable [] runs(Scc s, Amount[] demand, Deadline dl) {
+        if (s.memberCount() > Scc.EXACT_LIMIT)
+            return iterate(s, demand, dl);
         int k = s.memberCount();
         int n = s.patternCount();
         Rational[][] a = new Rational[k][n];
@@ -49,7 +59,7 @@ public final class CycleSolver {
                 a[i][j] = s.net(i, j);
             b[i] = Rational.of(demand[i]);
         }
-        Rational[] x = ExactSimplex.minimize(c, a, b);
+        Rational[] x = ExactSimplex.minimize(c, a, b, dl);
         if (x == null)
             return null;
         Amount[] runs = new Amount[n];
@@ -75,6 +85,83 @@ public final class CycleSolver {
                 return runs;
         }
         return null;
+    }
+
+    /** Pattern updates after which a big loop counts as not converging. */
+    private static final int MAX_UPDATES = 5_000_000;
+
+    /**
+     * Runs of a big loop: while some member is short, run its own policy pattern often enough to cover
+     * that, which asks more of the members that pattern consumes. Run counts only grow and are whole
+     * numbers throughout, so this ends at the smallest counts that cover the demand whenever a round of
+     * the loop eats less of itself than it makes. Null when it does not.
+     */
+    private static Amount @Nullable [] iterate(Scc s, Amount[] demand, Deadline dl) {
+        int k = s.memberCount();
+        int n = s.patternCount();
+        Map<Integer, Integer> column = new HashMap<>();
+        for (int j = 0; j < n; j++)
+            column.put(s.pattern(j), j);
+        // the non-zero part of the net matrix, by pattern
+        int[][] rows = new int[n][];
+        Rational[][] values = new Rational[n][];
+        for (int j = 0; j < n; j++) {
+            List<Integer> r = new ArrayList<>();
+            for (int i = 0; i < k; i++)
+                if (s.net(i, j).signum() != 0)
+                    r.add(i);
+            rows[j] = r.stream().mapToInt(Integer::intValue).toArray();
+            values[j] = new Rational[rows[j].length];
+            for (int t = 0; t < rows[j].length; t++)
+                values[j][t] = s.net(rows[j][t], j);
+        }
+        Rational[] want = new Rational[k];
+        Rational[] have = new Rational[k];
+        BigInteger[] runs = new BigInteger[n];
+        Arrays.fill(runs, BigInteger.ZERO);
+        ArrayDeque<Integer> queue = new ArrayDeque<>();
+        boolean[] queued = new boolean[k];
+        int bits = 0;
+        for (int i = 0; i < k; i++) {
+            want[i] = Rational.of(demand[i]);
+            have[i] = Rational.ZERO;
+            bits = Math.max(bits, demand[i].bigValue().bitLength());
+            if (demand[i].signum() > 0) {
+                queue.add(i);
+                queued[i] = true;
+            }
+        }
+        int updates = 0;
+        while (!queue.isEmpty()) {
+            int i = queue.poll();
+            queued[i] = false;
+            Rational shortBy = want[i].sub(have[i]);
+            if (shortBy.signum() <= 0)
+                continue;
+            int j = column.get(s.policy(i));
+            Rational per = s.net(i, j);
+            if (per.signum() <= 0 || ++updates > MAX_UPDATES)
+                return null;
+            if ((updates & 255) == 0)
+                dl.checkHard();
+            BigInteger add = shortBy.div(per).ceil();
+            runs[j] = runs[j].add(add);
+            if (runs[j].bitLength() > bits + 4096)
+                return null;        // far past the demand: the loop eats more than it makes
+            Rational times = Rational.of(add, BigInteger.ONE);
+            for (int t = 0; t < rows[j].length; t++) {
+                int m = rows[j][t];
+                have[m] = have[m].add(values[j][t].mul(times));
+                if (values[j][t].signum() < 0 && !queued[m] && want[m].sub(have[m]).signum() > 0) {
+                    queue.add(m);
+                    queued[m] = true;
+                }
+            }
+        }
+        Amount[] out = new Amount[n];
+        for (int j = 0; j < n; j++)
+            out[j] = Amount.of(runs[j]);
+        return out;
     }
 
     private static int columnOf(Scc s, int pattern) {
@@ -109,6 +196,9 @@ public final class CycleSolver {
         Amount[] remaining = runs.clone();
         if (simulate(snap, s, inv.clone(), remaining.clone()))
             return new Check.Runs();
+        // the state equation and the search for an order are both out of reach for a big loop
+        if (k > Scc.EXACT_LIMIT)
+            return new Check.Impossible();
 
         // state equation: stock + net · x ≥ demand, x ≥ 0 (fractions allowed). No solution → proven impossible.
         Rational[][] a = new Rational[k][s.patternCount()];
@@ -118,7 +208,7 @@ public final class CycleSolver {
                 a[i][j] = s.net(i, j);
             b[i] = Rational.of(demand[i]).sub(Rational.of(inv[i]));
         }
-        if (!ExactSimplex.feasible(a, b))
+        if (!ExactSimplex.feasible(a, b, dl))
             return new Check.Impossible();
 
         CycleContract c = aStar(snap, s, inv, remaining, dl);

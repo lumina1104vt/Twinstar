@@ -1,5 +1,6 @@
 package com.lumina.twinstar.algorithm.cache;
 
+import com.lumina.twinstar.algorithm.model.Deadline;
 import com.lumina.twinstar.algorithm.model.Amount;
 import com.lumina.twinstar.algorithm.model.ByteUnits;
 import com.lumina.twinstar.algorithm.model.InputKind;
@@ -794,6 +795,8 @@ public final class TheoryLayer {
             return false;
         int k = loop.length;
         int n = usable.size();
+        if (k > Scc.EXACT_LIMIT)
+            return growsByIteration(row, usable);
         Rational[][] a = new Rational[k + 1][n];
         Rational[] b = new Rational[k + 1];
         for (Rational[] r : a)
@@ -821,7 +824,116 @@ public final class TheoryLayer {
         }
         Arrays.fill(b, Rational.ZERO);
         b[k] = Rational.ONE;        // scale-free: any growing mix can be scaled to a total of 1
-        return ExactSimplex.feasible(a, b);
+        try {
+            return ExactSimplex.feasible(a, b, new Deadline(System.nanoTime(), GROWS_NANOS, GROWS_NANOS));
+        } catch (Deadline.PlanTimeoutException e) {
+            return growsByIteration(row, usable);
+        }
+    }
+
+    /** the longest the exact test of one loop may take */
+    private static final long GROWS_NANOS = 2_000_000_000L;
+
+    /**
+     * The same question for a loop too big to solve exactly: with one recipe per member, does a round
+     * of the loop eat less of itself than it makes (spectral radius of "units of a per unit of b"
+     * below 1)? Then running the recipes in the proportions of that matrix's eigenvector leaves every
+     * member up. Starts from each member's first recipe and takes another one where that lowers the
+     * radius. Co-products are not counted, so the answer errs towards "does not grow".
+     */
+    private boolean growsByIteration(Map<Integer, Integer> row, Set<Integer> usable) {
+        int k = row.size();
+        // per member: its recipes, each as (member consumed → units per unit made)
+        List<List<Map<Integer, Double>>> recipes = new ArrayList<>(k);
+        for (int i = 0; i < k; i++)
+            recipes.add(new ArrayList<>());
+        for (int q : usable) {
+            Pattern p = patterns.get(q);
+            for (int o = 0; o < p.outputCount(); o++) {
+                Integer made = row.get(p.outputItem(o));
+                if (made == null || p.isByproduct(o) || p.sureOutputAmount(o).signum() <= 0)
+                    continue;
+                double outLog = p.sureOutputAmount(o).log10();
+                Map<Integer, Double> eats = new HashMap<>();
+                for (int s = 0; s < p.inputCount(); s++) {
+                    Integer i = row.get(p.inputItem(s));
+                    if (i == null)
+                        continue;
+                    if (p.inputKind(s) == InputKind.CONSUME || (p.inputKind(s) == InputKind.TOOL && p.inputDurability(s) <= 0))
+                        eats.merge(i, Math.pow(10, p.inputAmount(s).log10() - outLog), Double::sum);
+                    else if (p.inputKind(s) == InputKind.TOOL)
+                        eats.merge(i, Math.pow(10, -Math.log10(p.inputDurability(s)) - outLog), Double::sum);
+                }
+                recipes.get(made).add(eats);
+            }
+        }
+        // a member nothing makes cannot be eaten either: drop those recipes until nothing changes
+        for (boolean changed = true; changed; ) {
+            changed = false;
+            for (List<Map<Integer, Double>> list : recipes)
+                changed |= list.removeIf(eats -> eats.keySet().stream().anyMatch(i -> recipes.get(i).isEmpty()));
+        }
+        int[] choice = new int[k];
+        double best = radius(recipes, choice);
+        for (int i = 0; i < k && best >= 1 - 1e-6; i++) {
+            int kept = choice[i];
+            for (int c = 0; c < recipes.get(i).size(); c++) {
+                if (c == kept)
+                    continue;
+                choice[i] = c;
+                double r = radius(recipes, choice);
+                if (r < best - 1e-9) {
+                    best = r;
+                    kept = c;
+                }
+            }
+            choice[i] = kept;
+        }
+        return best < 1 - 1e-6;
+    }
+
+    /** Spectral radius of the chosen recipes by power iteration (on M + I, which cannot oscillate); ∞ for none. */
+    private static double radius(List<List<Map<Integer, Double>>> recipes, int[] choice) {
+        int k = choice.length;
+        double[] v = new double[k];
+        int live = 0;
+        for (int i = 0; i < k; i++)
+            if (!recipes.get(i).isEmpty()) {
+                v[i] = 1;
+                live++;
+            }
+        if (live == 0)
+            return Double.POSITIVE_INFINITY;
+        int[][] from = new int[k][];
+        double[][] units = new double[k][];
+        for (int b = 0; b < k; b++) {
+            Map<Integer, Double> eats = recipes.get(b).isEmpty() ? Map.of() : recipes.get(b).get(choice[b]);
+            from[b] = new int[eats.size()];
+            units[b] = new double[eats.size()];
+            int t = 0;
+            for (Map.Entry<Integer, Double> e : eats.entrySet()) {
+                from[b][t] = e.getKey();
+                units[b][t++] = e.getValue();
+            }
+        }
+        double logSum = 0;
+        for (int it = 0; it < 2000; it++) {
+            double[] w = v.clone();
+            for (int b = 0; b < k; b++)
+                for (int t = 0; t < from[b].length; t++)
+                    w[from[b][t]] += units[b][t] * v[b];
+            double max = 0;
+            for (double x : w)
+                max = Math.max(max, x);
+            if (!Double.isFinite(max) || max <= 0)
+                return Double.POSITIVE_INFINITY;
+            for (int i = 0; i < k; i++)
+                w[i] /= max;
+            v = w;
+            if (it >= 1500)
+                logSum += Math.log(max);
+        }
+        return Math.exp(logSum / 500) - 1;
     }
 
     /**

@@ -43,6 +43,7 @@ import java.util.random.RandomGenerator;
  * by all jobs and released as items leave them.
  */
 public final class HubState {
+    private static final int JOB_ORDER = com.lumina.twinstar.algorithm.planning.DemandPass.JOB_ORDER;
     /** stuck threshold = max(median round trip × 4, 10 s); 60 s for machines without data (建議) */
     public static final int STUCK_RTT_FACTOR = 4;
     public static final long STUCK_MIN_NANOS = 10_000_000_000L;
@@ -659,7 +660,7 @@ public final class HubState {
         boolean owner = t.scc != -1 && job.sccSeeds.getOrDefault(t.scc, new AmountMap()).contains(item);
         for (Plan.Recycle r : job.recycleGuards)
             owner |= r.item() == item && r.has(t.pattern);
-        if (!owner)
+        if (!owner && !job.contractStep.containsKey(JOB_ORDER))
             have = have.sub(job.protectedSeeds.get(item));
         return have.clampNonNegative();
     }
@@ -1308,34 +1309,49 @@ public final class HubState {
 
     /** A loop with a contract runs in the contract's order and batch sizes. */
     private Amount contractCap(Job job, Task t, Amount n) {
-        if (t.scc == -1 || !job.contractStep.containsKey(t.scc))
+        int key = contractOf(job, t);
+        if (!job.contractStep.containsKey(key))
             return n;
-        CycleContract c = job.plan.contracts.get(t.scc);
-        int step = job.contractStep.get(t.scc);
+        CycleContract c = job.plan.contracts.get(key);
+        int step = job.contractStep.get(key);
         if (c.patterns()[step] != t.pattern)
             return Amount.ZERO;
-        return n.min(job.contractLeft.get(t.scc));
+        return n.min(job.contractLeft.get(key));
+    }
+
+    /** The order {@code t} is under: the whole job's when it has one, else its loop's (−1 and no order: none). */
+    private static int contractOf(Job job, Task t) {
+        return job.contractStep.containsKey(JOB_ORDER) ? JOB_ORDER : t.scc;
     }
 
     private void advanceContract(Job job, Task t, Amount n) {
-        if (t.scc == -1 || !job.contractStep.containsKey(t.scc))
+        int key = contractOf(job, t);
+        if (!job.contractStep.containsKey(key))
             return;
-        Amount left = job.contractLeft.get(t.scc).sub(n);
+        Amount left = job.contractLeft.get(key).sub(n);
         if (left.signum() > 0) {
-            job.contractLeft.put(t.scc, left);
+            job.contractLeft.put(key, left);
             return;
         }
-        CycleContract c = job.plan.contracts.get(t.scc);
-        int step = job.contractStep.get(t.scc) + 1;
+        CycleContract c = job.plan.contracts.get(key);
+        int step = job.contractStep.get(key) + 1;
         if (step >= c.patterns().length) {
-            job.contractStep.remove(t.scc);    // done: plain rules from here on
-            job.contractLeft.remove(t.scc);
+            job.contractStep.remove(key);    // done: plain rules from here on
+            job.contractLeft.remove(key);
         } else {
-            job.contractStep.put(t.scc, step);
-            job.contractLeft.put(t.scc, c.batches()[step]);
+            job.contractStep.put(key, step);
+            job.contractLeft.put(key, c.batches()[step]);
         }
+        if (key != JOB_ORDER) {
+            for (Task other : job.tasks)
+                if (other.scc == key)
+                    checkReady(job, other);
+            return;
+        }
+        // thousands of tasks and steps: only the one whose turn it is now, all of them once it ends
+        int next = step < c.patterns().length ? c.patterns()[step] : -1;
         for (Task other : job.tasks)
-            if (other.scc == t.scc)
+            if (next < 0 || other.pattern == next)
                 checkReady(job, other);
     }
 

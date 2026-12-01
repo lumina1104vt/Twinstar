@@ -792,7 +792,12 @@ public final class DemandPass {
 
         // seeds are a holding: independent of the amount, given back at the end. The loop can start
         // at any of its patterns; the rotation the stock covers best is taken
-        AmountMap pick = pickSeeds(s, fromStock);
+        // a big loop asks for the seeds of an order found with everything at hand; when there is
+        // none, the rounds of the theory layer say what to start from
+        AmountMap pick = k > Scc.EXACT_LIMIT ? scheduleSeeds(s, demand, fromStock) : null;
+        boolean scheduled = pick != null;
+        if (!scheduled)
+            pick = pickSeeds(s, fromStock);
         AmountMap seeds = new AmountMap();
         AmountMap shortBy = new AmountMap();
         for (int y : pick.keys()) {
@@ -821,7 +826,7 @@ public final class DemandPass {
             seeds.set(y, seedHeld.get(y));
         }
 
-        Amount[] runs = CycleSolver.runs(s, demand);
+        Amount[] runs = CycleSolver.runs(s, demand, dl);
         if (runs == null) {
             for (int i = 0; i < k; i++)
                 missing.add(s.member(i), demand[i]);
@@ -865,11 +870,103 @@ public final class DemandPass {
 
         if (policyOnly && shortBy.isEmpty())
             return;
+        if (scheduled && shortBy.isEmpty()) {
+            needsOrder = true;      // the whole plan is ordered at the end (orderPlan)
+            return;
+        }
         CycleSolver.Check check = CycleSolver.verify(snap, s, runs, seeds, demand, dl);
         if (check instanceof CycleSolver.Check.Contract c)
             contracts.put(s.index, c.contract());
-        else if (check instanceof CycleSolver.Check.Impossible)
+        else if (check instanceof CycleSolver.Check.Impossible) {
             shortBy.forEach(missing::add);
+            // a big loop has no search for a firing order (and no proof there is none): without
+            // one, a plan with every seed in hand may still stop halfway, so it is not complete
+            if (k > Scc.EXACT_LIMIT && shortBy.isEmpty())
+                for (int i = 0; i < k; i++)
+                    if (demand[i].signum() > 0)
+                        missing.add(s.member(i), demand[i]);
+        }
+    }
+
+    /** A big loop was planned by an order of its own, so the job as a whole has to follow one. */
+    private boolean needsOrder;
+
+    /** The key of the order of a whole job in {@link Plan#contracts} (loops use their index, from 0). */
+    public static final int JOB_ORDER = -1;
+
+    /** The seeds of a big loop for an order of its runs, taking all there is to find one; null: no order. */
+    private @Nullable AmountMap scheduleSeeds(Scc s, Amount[] demand, Amount[] fromStock) {
+        Amount[] runs = CycleSolver.runs(s, demand, dl);
+        if (runs == null)
+            return null;
+        int k = s.memberCount();
+        // what can really be taken: the stock (the ledger may be spoken for), the seeds already
+        // held, and the stock that was to deliver the demand
+        Amount[] atHand = new Amount[k];
+        for (int i = 0; i < k; i++) {
+            int m = s.member(i);
+            Amount stored = stock.isInfinite(m) ? available(m) : avail.get(m).clampNonNegative();
+            atHand[i] = seedHeld.get(m).add(stored).add(fromStock[i]);
+        }
+        int[] patterns = new int[s.patternCount()];
+        for (int j = 0; j < patterns.length; j++)
+            patterns[j] = s.pattern(j);
+        BackwardSchedule schedule = new BackwardSchedule(snap, patterns, s::memberIndex, k);
+        List<BackwardSchedule.Step> steps = schedule.find(runs, atHand, dl);
+        if (steps == null)
+            return null;
+        Amount[] need = schedule.needed(steps);
+        AmountMap seeds = loopSeeds.computeIfAbsent(s.index, key -> new AmountMap());
+        for (int i = 0; i < k; i++) {
+            Amount more = need[i].sub(seeds.get(s.member(i)));
+            if (more.signum() > 0)
+                seeds.add(s.member(i), more);
+        }
+        return seeds.copy();
+    }
+
+    /**
+     * The order the job follows, for a plan with a big loop in it: the loop's patterns in order are
+     * not enough, since patterns outside it would spend what it needs later. Found over every run of
+     * the plan from what the job starts with; without one the plan is not complete.
+     */
+    void orderPlan(int target, Amount amount) {
+        if (!needsOrder || policyOnly || !missing.isEmpty())
+            return;
+        int[] patterns = patternTimes.keys();
+        Map<Integer, Integer> place = new HashMap<>();
+        Amount[] runs = new Amount[patterns.length];
+        boolean chance = false;
+        for (int j = 0; j < patterns.length; j++) {
+            Pattern pat = snap.pattern(patterns[j]);
+            runs[j] = patternTimes.get(patterns[j]);
+            for (int slot = 0; slot < pat.inputCount(); slot++)
+                place.putIfAbsent(pat.inputItem(slot), place.size());
+            for (int o = 0; o < pat.outputCount(); o++) {
+                place.putIfAbsent(pat.outputItem(o), place.size());
+                chance |= pat.isChance(o);
+            }
+        }
+        Amount[] start = BackwardSchedule.zeros(place.size());
+        place.forEach((item, i) -> start[i] = pulled.get(item));
+        // an output that only may come cannot be counted on by a fixed order
+        List<BackwardSchedule.Step> steps = null;
+        if (!chance)
+            steps = new BackwardSchedule(snap, patterns, item -> place.getOrDefault(item, -1), place.size())
+                    .find(runs, start, dl);
+        if (steps == null) {
+            missing.add(target, amount);
+            return;
+        }
+        int[] ids = new int[steps.size()];
+        Amount[] batches = new Amount[steps.size()];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = patterns[steps.get(i).j()];
+            batches[i] = steps.get(i).batch();
+        }
+        contracts.clear();      // one order for everything: the loops' own would fight it
+        if (ids.length > 0)
+            contracts.put(JOB_ORDER, new CycleContract(JOB_ORDER, ids, batches));
     }
 
     /** One pattern run on an open path through a loop: {@code runs} of {@code pattern}, {@code used} of it for {@code item}. */
