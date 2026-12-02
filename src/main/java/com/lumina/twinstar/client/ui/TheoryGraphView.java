@@ -37,12 +37,16 @@ import static com.lumina.twinstar.client.ui.PlanUI.TEXT;
  * parts not joined to each other side by side; the engine's recommended route of each item drawn
  * with thick lines and a bright double frame, the other routes with how many times its cost they
  * are. A search shows only the found item's part (it and everything that goes into it, down to raw
- * materials); "all" goes back. The side panel tells the clicked item's level, cost, routes in the
+ * materials). The bar's counts show one kind only: the items alone, what the patterns use and make,
+ * or the loops with everything that goes into them. "All" goes back. The side panel tells the clicked item's level, cost, routes in the
  * engine's order, raw materials and loop. It is a prediction: a real order also looks at stock,
  * marks and missing machines.
  */
 public class TheoryGraphView extends GraphView {
     private static final int PANEL_W = 172, SEARCH_W = 160, RESULT_H = 18, RESULTS = 10, ALL_W = 36;
+    private static final int SCROLL_W = 4;
+    /** the bar's filters, in button order; NONE shows everything */
+    private static final int NONE = -1, ITEMS = 0, PATTERNS = 1, LOOPS = 2;
     private static final int BUTTON = 0xFF1E1C2C, BUTTON_LINE = 0xFF4E4474, BUTTON_HOT = 0xFFA082F0;
 
     private final EditBox search;
@@ -53,6 +57,7 @@ public class TheoryGraphView extends GraphView {
     /** only this item's part; null = everything */
     private @Nullable AEKey focus;
     private @Nullable AEKey shownFocus;
+    private int filter = NONE, shownFilter = NONE;
     private @Nullable AEKey selected;
 
     // the graph shown: graph index → map index
@@ -62,6 +67,10 @@ public class TheoryGraphView extends GraphView {
 
     private List<Integer> results = List.of();
     private String resultsFor = "";
+    /** the first result row shown; the scrollbar drag: where the thumb was and how far it was dragged */
+    private int resultScroll, dragFrom;
+    private double dragDistance;
+    private boolean draggingBar;
     private int panelScroll, panelHeight;
     /** the side panel's "only its part" button, where it was drawn */
     private int partX, partY, partW;
@@ -79,25 +88,29 @@ public class TheoryGraphView extends GraphView {
 
     public void tick() {
         TheoryMap map = TheoryCache.map();
-        if (map != shownMap || focus != shownFocus)
+        if (map != shownMap || focus != shownFocus || filter != shownFilter)
             rebuild(map);
         String text = search.getValue().trim().toLowerCase(Locale.ROOT);
         if (!text.equals(resultsFor) || map != shownMap) {
+            if (!text.equals(resultsFor))
+                resultScroll = 0;
             resultsFor = text;
             List<Integer> found = new ArrayList<>();
             if (map != null && !text.isEmpty())
-                for (int i = 0; i < map.items().size() && found.size() < RESULTS; i++) {
+                for (int i = 0; i < map.items().size(); i++) {
                     AEKey k = map.items().get(i).key();
                     if (AEKeyRendering.getDisplayName(k).getString().toLowerCase(Locale.ROOT).contains(text)
                             || k.getId().toString().contains(text))
                         found.add(i);
                 }
             results = found;
+            scrollResults(resultScroll);
         }
     }
 
     private void showPart(@Nullable AEKey key) {
         focus = key;
+        filter = NONE;
         if (key != null)
             selected = key;
         panelScroll = 0;
@@ -107,9 +120,11 @@ public class TheoryGraphView extends GraphView {
     // ── the graph from the map ──
 
     private void rebuild(@Nullable TheoryMap map) {
-        boolean sameGraph = shownMap != null && focus == shownFocus;    // a newer version of the same view
+        // a newer version of the same view
+        boolean sameGraph = shownMap != null && focus == shownFocus && filter == shownFilter;
         shownMap = map;
         shownFocus = focus;
+        shownFilter = filter;
         if (map == null) {
             setGraph(null, false);
             return;
@@ -127,7 +142,7 @@ public class TheoryGraphView extends GraphView {
             for (TheoryMap.Out o : map.patterns().get(p).outputs())
                 producers[o.item()][count[o.item()]++] = p;
 
-        // which items and patterns: all, or the found item and everything that goes into it
+        // which items and patterns: all, one kind, or the found item (or the loops) and everything that goes into it
         int[] itemAt = new int[n];
         Arrays.fill(itemAt, -1);
         List<Integer> items = new ArrayList<>(), patterns = new ArrayList<>();
@@ -136,19 +151,29 @@ public class TheoryGraphView extends GraphView {
             setGraph(null, false);
             return;
         }
-        if (start < 0) {
-            for (int i = 0; i < n; i++) {
-                itemAt[i] = i;
-                items.add(i);
+        if (start < 0 && filter != LOOPS) {
+            boolean[] used = new boolean[n];
+            for (TheoryMap.Pattern p : map.patterns()) {
+                p.inputs().forEach(in -> used[in.item()] = true);
+                p.outputs().forEach(out -> used[out.item()] = true);
             }
-            for (int p = 0; p < m; p++)
-                patterns.add(p);
+            for (int i = 0; i < n; i++)
+                if (filter != PATTERNS || used[i]) {
+                    itemAt[i] = items.size();
+                    items.add(i);
+                }
+            if (filter != ITEMS)
+                for (int p = 0; p < m; p++)
+                    patterns.add(p);
         } else {
             boolean[] patternIn = new boolean[m];
             Deque<Integer> queue = new ArrayDeque<>();
-            itemAt[start] = 0;
-            items.add(start);
-            queue.add(start);
+            for (int i = 0; i < n; i++)
+                if (start < 0 ? map.items().get(i).loop() >= 0 : i == start) {
+                    itemAt[i] = items.size();
+                    items.add(i);
+                    queue.add(i);
+                }
             while (!queue.isEmpty()) {
                 int x = queue.poll();
                 for (int p : producers[x]) {
@@ -164,6 +189,10 @@ public class TheoryGraphView extends GraphView {
                         }
                 }
             }
+        }
+        if (items.isEmpty()) {
+            setGraph(null, false);
+            return;
         }
         itemOf = items.stream().mapToInt(Integer::intValue).toArray();
         recipeOf = patterns.stream().mapToInt(Integer::intValue).toArray();
@@ -258,6 +287,9 @@ public class TheoryGraphView extends GraphView {
         MutableComponent title = Component.translatable("gui.twinstar.theory.title").withStyle(s -> s.withBold(true));
         if (focus != null)
             title.append(Component.literal("  ").append(AEKeyRendering.getDisplayName(focus)).withStyle(s -> s.withBold(false)));
+        else if (filter != NONE)
+            title.append(Component.literal("  ").append(Component.translatable("gui.twinstar.theory.only." + filter))
+                    .withStyle(s -> s.withBold(false)));
         return title;
     }
 
@@ -265,6 +297,8 @@ public class TheoryGraphView extends GraphView {
     protected Component emptyText() {
         if (shownMap != null && focus != null)
             return Component.translatable("gui.twinstar.theory.unknown");
+        if (shownMap != null && filter != NONE)
+            return Component.translatable("gui.twinstar.theory.none." + filter);
         if (TheoryCache.status().version() < 0)
             return Component.translatable("gui.twinstar.theory.status.none");
         return TheoryCache.partsTotal() > 0
@@ -278,8 +312,35 @@ public class TheoryGraphView extends GraphView {
         if (s.version() < 0)
             return Component.translatable("gui.twinstar.theory.status.none");
         if (s.upToDate())
-            return Component.translatable("gui.twinstar.theory.status.synced", s.items(), s.patterns(), s.loops());
+            return Component.translatable("gui.twinstar.theory.status.synced");
         return Component.translatable("gui.twinstar.theory.status.busy", s.pendingBatches(), s.queued());
+    }
+
+    @Override
+    protected List<Component> barFilters() {
+        TwinStarService.TheoryStatus s = TheoryCache.status();
+        if (s.version() < 0 || !s.upToDate())
+            return filter == NONE ? List.of() : filterNames(s);     // while updating, keep the way back
+        return filterNames(s);
+    }
+
+    private static List<Component> filterNames(TwinStarService.TheoryStatus s) {
+        return List.of(Component.translatable("gui.twinstar.theory.filter.0", s.items()),
+                Component.translatable("gui.twinstar.theory.filter.1", s.patterns()),
+                Component.translatable("gui.twinstar.theory.filter.2", s.loops()));
+    }
+
+    @Override
+    protected boolean barFilterOn(int i) {
+        return filter == i;
+    }
+
+    /** One kind only; the same button again goes back to everything. */
+    @Override
+    protected void barFilterClicked(int i) {
+        filter = filter == i ? NONE : i;
+        focus = null;
+        tick();
     }
 
     @Override
@@ -462,7 +523,7 @@ public class TheoryGraphView extends GraphView {
     }
 
     private boolean onAll(double mx, double my) {
-        return focus != null && mx >= allX() && mx < allX() + ALL_W && my >= search.getY() - 3 && my < search.getY() + search.getHeight() - 1;
+        return (focus != null || filter != NONE) && mx >= allX() && mx < allX() + ALL_W && my >= search.getY() - 3 && my < search.getY() + search.getHeight() - 1;
     }
 
     private boolean onSearch(double mx, double my) {
@@ -472,7 +533,44 @@ public class TheoryGraphView extends GraphView {
 
     private boolean inResults(double mx, double my) {
         return search.isFocused() && !results.isEmpty() && mx >= 6 && mx < 6 + SEARCH_W + 60
-                && my >= search.getY() + search.getHeight() && my < search.getY() + search.getHeight() + 2 + results.size() * RESULT_H;
+                && my >= search.getY() + search.getHeight() && my < resultsTop() + resultRows() * RESULT_H;
+    }
+
+    private int resultsTop() {
+        return search.getY() + search.getHeight() + 2;
+    }
+
+    /** Result rows shown at once: at most {@link #RESULTS}, fewer on a low screen. */
+    private int resultRows() {
+        int fit = Math.max(1, (height - resultsTop() - 4) / RESULT_H);
+        return Math.min(results.size(), Math.min(RESULTS, fit));
+    }
+
+    private void scrollResults(int to) {
+        resultScroll = Math.max(0, Math.min(results.size() - resultRows(), to));
+    }
+
+    private boolean scrollable() {
+        return results.size() > resultRows();
+    }
+
+    /** The scrollbar's left edge (inside the list's right border). */
+    private int scrollX() {
+        return search.getX() - 4 + SEARCH_W + 60 - SCROLL_W;
+    }
+
+    private int thumbHeight() {
+        return Math.max(10, resultRows() * RESULT_H * resultRows() / results.size());
+    }
+
+    private int thumbY() {
+        return resultsTop() + (resultRows() * RESULT_H - thumbHeight()) * resultScroll / (results.size() - resultRows());
+    }
+
+    /** Scrolls so that the thumb's top is at {@code y}. */
+    private void dragThumbTo(double y) {
+        int travel = Math.max(1, resultRows() * RESULT_H - thumbHeight());
+        scrollResults((int) Math.round((y - resultsTop()) * (results.size() - resultRows()) / travel));
     }
 
     @Override
@@ -482,11 +580,21 @@ public class TheoryGraphView extends GraphView {
 
     @Override
     protected boolean overlayDragged(double dx, double dy) {
+        if (draggingBar) {
+            dragDistance += dy;
+            if (scrollable())
+                dragThumbTo(dragFrom + dragDistance);
+            return true;
+        }
         return perfPanel.mouseDragged(dx, dy);
     }
 
     @Override
     protected boolean overlayReleased(double mx, double my, int button) {
+        if (draggingBar) {
+            draggingBar = false;
+            return true;
+        }
         return perfPanel.mouseReleased(mx, my, button);
     }
 
@@ -495,8 +603,18 @@ public class TheoryGraphView extends GraphView {
         if (perfPanel.mousePressed(mx, my, button))
             return true;
         if (inResults(mx, my)) {
-            int i = (int) ((my - search.getY() - search.getHeight() - 2) / RESULT_H);
-            if (i >= 0 && i < results.size() && shownMap != null) {
+            if (scrollable() && mx >= scrollX()) {
+                // beside the thumb: it jumps there first, then drags
+                if (my < thumbY() || my >= thumbY() + thumbHeight())
+                    dragThumbTo(my - thumbHeight() / 2.0);
+                dragFrom = thumbY();
+                dragDistance = 0;
+                draggingBar = button == 0;
+                return true;
+            }
+            int row = (int) Math.floor((my - resultsTop()) / RESULT_H);
+            int i = resultScroll + row;
+            if (row >= 0 && row < resultRows() && shownMap != null) {
                 search.setValue("");
                 search.setFocused(false);
                 showPart(shownMap.items().get(results.get(i)).key());
@@ -521,7 +639,9 @@ public class TheoryGraphView extends GraphView {
 
     @Override
     protected boolean overlayScrolled(double mx, double my, double amount) {
-        if (mx >= width - PANEL_W) {
+        if (inResults(mx, my)) {
+            scrollResults(resultScroll - (int) Math.signum(amount));
+        } else if (mx >= width - PANEL_W) {
             int max = Math.max(0, panelHeight - (height - BAR_H - 8));
             panelScroll = Math.max(0, Math.min(max, panelScroll - (int) (amount * 18)));
         }
@@ -549,20 +669,27 @@ public class TheoryGraphView extends GraphView {
         int x = search.getX(), y = search.getY();
         g.fill(x - 3, y - 3, x + search.getWidth() + 1, y + search.getHeight() - 1, search.isFocused() ? BUTTON_HOT : PANEL_LINE);
         g.fill(x - 2, y - 2, x + search.getWidth(), y + search.getHeight() - 2, 0xFF040408);
-        if (focus != null)
+        if (focus != null || filter != NONE)
             button(g, allX(), y - 3, ALL_W, Component.translatable("gui.twinstar.theory.all"), onAll(mx, my));
         if (search.isFocused() && !results.isEmpty() && shownMap != null) {
-            int top = y + search.getHeight() + 2, w = SEARCH_W + 60;
-            g.fill(x - 3, top - 1, x - 3 + w, top + results.size() * RESULT_H + 1, PANEL_LINE);
-            g.fill(x - 2, top, x - 4 + w, top + results.size() * RESULT_H, PANEL);
-            for (int i = 0; i < results.size(); i++) {
+            scrollResults(resultScroll);    // the screen may have been resized
+            int top = resultsTop(), w = SEARCH_W + 60, rows = resultRows();
+            int rowEnd = scrollable() ? scrollX() : x - 4 + w;
+            g.fill(x - 3, top - 1, x - 3 + w, top + rows * RESULT_H + 1, PANEL_LINE);
+            g.fill(x - 2, top, x - 4 + w, top + rows * RESULT_H, PANEL);
+            for (int i = 0; i < rows; i++) {
                 int ry = top + i * RESULT_H;
-                if (mx >= x - 2 && mx < x - 4 + w && my >= ry && my < ry + RESULT_H)
-                    g.fill(x - 2, ry, x - 4 + w, ry + RESULT_H, 0xFF2C2642);
-                AEKey key = shownMap.items().get(results.get(i)).key();
-                overlayHits.add(key, x - 2, ry, w - 2, RESULT_H);
+                if (mx >= x - 2 && mx < rowEnd && my >= ry && my < ry + RESULT_H)
+                    g.fill(x - 2, ry, rowEnd, ry + RESULT_H, 0xFF2C2642);
+                AEKey key = shownMap.items().get(results.get(resultScroll + i)).key();
+                overlayHits.add(key, x - 2, ry, rowEnd - x + 2, RESULT_H);
                 AEKeyRendering.drawInGui(Minecraft.getInstance(), g, x, ry + 1, key);
-                g.drawString(font, font.plainSubstrByWidth(AEKeyRendering.getDisplayName(key).getString(), w - 26), x + 19, ry + 5, TEXT, false);
+                g.drawString(font, font.plainSubstrByWidth(AEKeyRendering.getDisplayName(key).getString(), rowEnd - x - 22), x + 19, ry + 5, TEXT, false);
+            }
+            if (scrollable()) {
+                g.fill(scrollX(), top, scrollX() + SCROLL_W, top + rows * RESULT_H, 0xFF040408);
+                g.fill(scrollX(), thumbY(), scrollX() + SCROLL_W, thumbY() + thumbHeight(),
+                        draggingBar || mx >= scrollX() && inResults(mx, my) ? BUTTON_HOT : BUTTON_LINE);
             }
         }
         g.drawString(font, Component.translatable("gui.twinstar.theory.prediction"), 6, height - 12, DIM, false);
