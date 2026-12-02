@@ -852,7 +852,7 @@ public final class HubState {
                             outOfStock = true;
                             break;
                         }
-                        boolean accepted = prov.push(details, inputs);
+                        boolean accepted = prov.push(details, inputs, take);
                         if (most > 1)
                             w.onBatchResult(take, accepted);
                         if (!accepted) {

@@ -27,4 +27,9 @@ public interface PatternSite {
      * False when it is refused.
      */
     boolean push(Object pattern, List<Map<Key, Long>> inputs);
+
+    /** {@link #push(Object, List)} with the number of runs {@code inputs} are for. */
+    default boolean push(Object pattern, List<Map<Key, Long>> inputs, long runs) {
+        return push(pattern, inputs);
+    }
 }

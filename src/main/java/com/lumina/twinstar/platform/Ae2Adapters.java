@@ -97,6 +97,10 @@ public final class Ae2Adapters {
         }
 
         public boolean push(Object pattern, List<Map<Key, Long>> inputs) {
+            return push(pattern, inputs, 1);
+        }
+
+        public boolean push(Object pattern, List<Map<Key, Long>> inputs, long runs) {
             KeyCounter[] counters = new KeyCounter[inputs.size()];
             for (int i = 0; i < counters.length; i++) {
                 Map<Key, Long> slot = inputs.get(i);
@@ -107,7 +111,7 @@ public final class Ae2Adapters {
                     counter.add(ae(e.getKey()), e.getValue());
                 counters[i] = counter;
             }
-            return provider.pushPattern((IPatternDetails) pattern, counters);
+            return com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
         }
     }
 
