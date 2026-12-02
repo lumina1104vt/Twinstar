@@ -13,6 +13,7 @@ import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -166,6 +167,31 @@ public abstract class GraphView {
         return DIM;
     }
 
+    /** Toggle buttons drawn in the bar right of the status text; empty when there are none. */
+    protected List<Component> barFilters() {
+        return List.of();
+    }
+
+    protected boolean barFilterOn(int filter) {
+        return false;
+    }
+
+    protected void barFilterClicked(int filter) {
+    }
+
+    /** Each filter button's left end and width, left to right. */
+    private List<int[]> filterButtons(List<Component> filters) {
+        int end = (switchButton() != null ? switchButton()[0] : styleButton()[0]) - 8;
+        List<int[]> at = new ArrayList<>(filters.size());
+        for (int i = filters.size() - 1; i >= 0; i--) {
+            int w = font.width(filters.get(i)) + 10;
+            end -= w;
+            at.add(0, new int[]{end, w});
+            end -= 3;
+        }
+        return at;
+    }
+
     // ── graph ──
 
     /**
@@ -285,6 +311,14 @@ public abstract class GraphView {
                 nextStyle();
             else if (switchButton() != null && mx >= switchButton()[0] && mx < switchButton()[0] + switchButton()[1])
                 barSwitched();
+            else {
+                List<int[]> filters = filterButtons(barFilters());
+                for (int i = 0; i < filters.size(); i++)
+                    if (mx >= filters.get(i)[0] && mx < filters.get(i)[0] + filters.get(i)[1]) {
+                        barFilterClicked(i);
+                        break;
+                    }
+            }
             return true;
         }
         if (overlayContains(mx, my))
@@ -839,7 +873,17 @@ public abstract class GraphView {
         int bx = width - BUTTON_W - 4;
         int[] style = styleButton();
         int[] own = switchButton();
-        int hx = (own != null ? own[0] : style[0]) - 8 - font.width(hint);
+        List<Component> filters = barFilters();
+        List<int[]> at = filterButtons(filters);
+        for (int i = 0; i < at.size(); i++) {
+            int x = at.get(i)[0], w = at.get(i)[1];
+            boolean on = barFilterOn(i), over = my < BAR_H && mx >= x && mx < x + w;
+            g.fill(x, 3, x + w, BAR_H - 3, on || over ? 0xFFA082F0 : 0xFF4E4474);
+            g.fill(x + 1, 4, x + w - 1, BAR_H - 4, on ? 0xFF4E4474 : over ? 0xFF2C2642 : 0xFF1E1C2C);
+            g.drawString(font, filters.get(i), x + 5, 7, on ? 0xFFFFFFFF : barStatusColor(), false);
+        }
+        int right = !at.isEmpty() ? at.get(0)[0] - 5 : (own != null ? own[0] : style[0]) - 8;
+        int hx = right - font.width(hint);
         if (hx > BAR_H + 8 + font.width(title))
             g.drawString(font, hint, hx, 7, status != null ? barStatusColor() : DIM, false);
         boolean overFit = my < BAR_H && mx >= bx && mx < bx + BUTTON_W;
