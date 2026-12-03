@@ -40,8 +40,6 @@ public final class Plan {
     public final Map<Integer, AmountMap> loopSeeds;
     /** items a pattern of this plan gives back to its own inputs (the bucket of a water bucket): only seeds are planned */
     public final List<Recycle> recycles;
-    /** per pattern run for outputs that come only with a probability: what the plan counts on; key = pattern */
-    public final Map<Integer, ChanceNeed> chanceNeeds;
     /**
      * Machine patterns of this plan whose machine has no interface on the grid: pattern → the
      * machine's item id. Set on the best plan shown when no plan without them could be made.
@@ -67,19 +65,9 @@ public final class Plan {
         }
     }
 
-    /**
-     * A pattern run (also) for outputs that come only with a probability. Its runs in
-     * {@link #patternTimes} cover {@code items} with {@link com.lumina.twinstar.algorithm.model.ChanceRuns#CONFIDENCE};
-     * the plan counts on nothing else of those runs, so the job may stop the pattern once it has
-     * {@code items} and at least {@code sureRuns} runs are done (the runs for outputs that always
-     * come, which all run).
-     */
-    public record ChanceNeed(AmountMap items, Amount sureRuns) {
-    }
-
     Plan(long snapshotVersion, int target, Amount amount, AmountMap patternTimes, AmountMap pulled, AmountMap drawLater,
          AmountMap missing, AmountMap leftover, Amount usage, Map<Integer, CycleContract> contracts,
-         Map<Integer, AmountMap> loopSeeds, List<Recycle> recycles, Map<Integer, ChanceNeed> chanceNeeds) {
+         Map<Integer, AmountMap> loopSeeds, List<Recycle> recycles) {
         this.snapshotVersion = snapshotVersion;
         this.target = target;
         this.amount = amount;
@@ -92,7 +80,6 @@ public final class Plan {
         this.contracts = Map.copyOf(contracts);
         this.loopSeeds = Map.copyOf(loopSeeds);
         this.recycles = List.copyOf(recycles);
-        this.chanceNeeds = Map.copyOf(chanceNeeds);
         this.missingMachines = Map.of();
     }
 
@@ -109,16 +96,15 @@ public final class Plan {
         this.contracts = p.contracts;
         this.loopSeeds = p.loopSeeds;
         this.recycles = p.recycles;
-        this.chanceNeeds = p.chanceNeeds;
         this.missingMachines = Map.copyOf(missingMachines);
     }
 
     /** A running job's plan read back from a save (ids already those of the restored job). */
     public static Plan restore(int target, Amount amount, AmountMap patternTimes, AmountMap pulled, AmountMap drawLater,
                                AmountMap leftover, Amount usage, Map<Integer, CycleContract> contracts,
-                               Map<Integer, AmountMap> loopSeeds, List<Recycle> recycles, Map<Integer, ChanceNeed> chanceNeeds) {
+                               Map<Integer, AmountMap> loopSeeds, List<Recycle> recycles) {
         return new Plan(-1, target, amount, patternTimes, pulled, drawLater, new AmountMap(), leftover, usage, contracts,
-                loopSeeds, recycles, chanceNeeds);
+                loopSeeds, recycles);
     }
 
     /** This plan with the machines it lacks marked (it cannot run until they are there). */
@@ -126,7 +112,7 @@ public final class Plan {
         return new Plan(this, missingMachines);
     }
 
-    /** Java memory of this plan (see {@link Mem}): its amount maps, loops and chance needs. */
+    /** Java memory of this plan (see {@link Mem}): its amount maps, and loops. */
     public long memoryBytes() {
         long b = Mem.obj(4 + 4 * 8) + amount.memoryBytes() + patternTimes.memoryBytes() + pulled.memoryBytes()
                 + drawLater.memoryBytes() + missing.memoryBytes() + leftover.memoryBytes() + usage.memoryBytes();
@@ -137,9 +123,7 @@ public final class Plan {
             b += m.memoryBytes();
         for (Recycle r : recycles)
             b += Mem.obj(12) + r.seed().memoryBytes() + Mem.ints(r.patterns());
-        for (ChanceNeed n : chanceNeeds.values())
-            b += Mem.obj(8) + n.items().memoryBytes() + n.sureRuns().memoryBytes();
-        b += Mem.refs(recycles.size()) + (long) (loopSeeds.size() + chanceNeeds.size() + missingMachines.size()) * Mem.obj(16);
+        b += Mem.refs(recycles.size()) + (long) (loopSeeds.size() + missingMachines.size()) * Mem.obj(16);
         return b;
     }
 
@@ -160,6 +144,6 @@ public final class Plan {
         return "Plan{target=" + target + " ×" + amount + ", runs=" + patternTimes + ", pulled=" + pulled
                 + ", missing=" + missing + ", leftover=" + leftover + ", usage=" + usage
                 + (recycles.isEmpty() ? "" : ", recycles=" + recycles)
-                + (chanceNeeds.isEmpty() ? "" : ", chanceNeeds=" + chanceNeeds) + "}";
+                + "}";
     }
 }

@@ -107,11 +107,6 @@ public final class DemandPass {
     final Map<Integer, CycleContract> contracts = new HashMap<>();
     /** the seed rotation chosen per loop (kept when the loop is reopened) */
     final Map<Integer, AmountMap> loopSeeds = new HashMap<>();
-    /** per pattern run for outputs that come with a probability: how much of them the plan counts on */
-    final Map<Integer, AmountMap> chanceNeed = new HashMap<>();
-    /** per pattern with such outputs: runs fired for outputs that always come (they all run) */
-    final AmountMap sureRuns = new AmountMap();
-
     private final PriorityQueue<Integer> queue;
     private final BitSet inQueue = new BitSet();
     private final Map<Long, Boolean> closureMemo = new HashMap<>();
@@ -689,22 +684,10 @@ public final class DemandPass {
     private void fire(int p, Amount runs, int x, Amount used, @Nullable BitSet cx) {
         Pattern pat = snap.pattern(p);
         patternTimes.add(p, runs);
-        if (pat.chanceOf(x) < 1) {
-            // run for an output that comes with a probability: the runs cover `used` of it and the
-            // job may stop once it has that, so nothing else of the runs is counted on
-            chanceNeed.computeIfAbsent(p, k -> new AmountMap()).add(x, used);
-            ledger.add(x, used);
-            lots.computeIfAbsent(x, k -> new AmountMap()).add(p, used);
-        } else {
-            if (pat.hasChanceOutput())
-                sureRuns.add(p, runs);
-            for (int o = 0; o < pat.outputCount(); o++) {
-                if (pat.isChance(o))
-                    continue;   // comes with a probability: nothing counted on
-                Amount made = pat.outputAmount(o).mul(runs);
-                ledger.add(pat.outputItem(o), made);
-                lots.computeIfAbsent(pat.outputItem(o), k -> new AmountMap()).add(p, made);
-            }
+        for (int o = 0; o < pat.outputCount(); o++) {
+            Amount made = pat.outputAmount(o).mul(runs);
+            ledger.add(pat.outputItem(o), made);
+            lots.computeIfAbsent(pat.outputItem(o), k -> new AmountMap()).add(p, made);
         }
         ledger.sub(x, used);
         lots.get(x).sub(p, used);
@@ -843,7 +826,7 @@ public final class DemandPass {
             Pattern pat = snap.pattern(p);
             patternTimes.add(p, runs[j]);
             for (int o = 0; o < pat.outputCount(); o++)
-                ledger.add(pat.outputItem(o), pat.sureOutputAmount(o).mul(runs[j]));
+                ledger.add(pat.outputItem(o), pat.outputAmount(o).mul(runs[j]));
             for (int slot = 0; slot < pat.inputCount(); slot++) {
                 int y = pat.inputItem(slot);
                 if (members.contains(y)) {
@@ -936,7 +919,6 @@ public final class DemandPass {
         int[] patterns = patternTimes.keys();
         Map<Integer, Integer> place = new HashMap<>();
         Amount[] runs = new Amount[patterns.length];
-        boolean chance = false;
         for (int j = 0; j < patterns.length; j++) {
             Pattern pat = snap.pattern(patterns[j]);
             runs[j] = patternTimes.get(patterns[j]);
@@ -944,16 +926,12 @@ public final class DemandPass {
                 place.putIfAbsent(pat.inputItem(slot), place.size());
             for (int o = 0; o < pat.outputCount(); o++) {
                 place.putIfAbsent(pat.outputItem(o), place.size());
-                chance |= pat.isChance(o);
             }
         }
         Amount[] start = BackwardSchedule.zeros(place.size());
         place.forEach((item, i) -> start[i] = pulled.get(item));
-        // an output that only may come cannot be counted on by a fixed order
-        List<BackwardSchedule.Step> steps = null;
-        if (!chance)
-            steps = new BackwardSchedule(snap, patterns, item -> place.getOrDefault(item, -1), place.size())
-                    .find(runs, start, dl);
+        List<BackwardSchedule.Step> steps =
+                new BackwardSchedule(snap, patterns, item -> place.getOrDefault(item, -1), place.size()).find(runs, start, dl);
         if (steps == null) {
             missing.add(target, amount);
             return;
@@ -990,7 +968,7 @@ public final class DemandPass {
             Pattern pat = snap.pattern(st.pattern());
             patternTimes.add(st.pattern(), st.runs());
             for (int o = 0; o < pat.outputCount(); o++) {
-                Amount made = pat.sureOutputAmount(o).mul(st.runs());
+                Amount made = pat.outputAmount(o).mul(st.runs());
                 ledger.add(pat.outputItem(o), made);
                 lots.computeIfAbsent(pat.outputItem(o), key -> new AmountMap()).add(st.pattern(), made);
             }
@@ -1025,7 +1003,7 @@ public final class DemandPass {
         visited[mi] = true;
         int q = s.policy(mi);
         Pattern pat = snap.pattern(q);
-        Amount out = pat == null ? Amount.ZERO : pat.sureOutputAmountOf(m);
+        Amount out = pat == null ? Amount.ZERO : pat.outputAmountOf(m);
         if (out.signum() <= 0)
             return false;
         Amount runs = n.ceilDiv(out);
@@ -1108,10 +1086,8 @@ public final class DemandPass {
         for (var e : patternTimes.entries())
             usage = usage.add(e.getValue());
         usage = usage.add(Amount.of(8L * nodes));
-        Map<Integer, Plan.ChanceNeed> chances = new HashMap<>();
-        chanceNeed.forEach((p, items) -> chances.put(p, new Plan.ChanceNeed(items.copy(), sureRuns.get(p))));
         return new Plan(snap.version(), target, amount, patternTimes.copy(), pulled.copy(), drawLater.copy(), missing.copy(),
-                leftover, usage, contracts, loopSeeds, recycles(), chances);
+                leftover, usage, contracts, loopSeeds, recycles());
     }
 
     /**

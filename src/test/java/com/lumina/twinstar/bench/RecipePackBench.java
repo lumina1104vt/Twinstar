@@ -187,10 +187,11 @@ class RecipePackBench {
                 boolean container = slot.size() > 2 && slot.get(2).getAsString().equals("container");
                 b.input(opts.get(0).getAsInt(), Amount.of(count), container ? InputKind.CONTAINER : InputKind.CONSUME, 0, alts);
             }
-            // format 3: a third element is the probability of an output that does not always come
+            // older dumps: a third element marks an output that does not always come, which no pattern lists
             for (JsonElement o : r.getAsJsonArray("out")) {
                 JsonArray a = o.getAsJsonArray();
-                b.output(a.get(0).getAsInt(), a.get(1).getAsLong(), a.size() > 2 ? a.get(2).getAsDouble() : 1);
+                if (a.size() <= 2 || a.get(2).getAsDouble() >= 1)
+                    b.output(a.get(0).getAsInt(), a.get(1).getAsLong());
             }
             // items left behind that the recipe does not list (the bucket of a water bucket): byproducts
             if (r.has("rem"))

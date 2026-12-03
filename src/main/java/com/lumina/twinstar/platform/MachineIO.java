@@ -3,7 +3,9 @@ package com.lumina.twinstar.platform;
 import com.lumina.twinstar.algorithm.execution.*;
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
+import appeng.api.AECapabilities;
 import appeng.api.behaviors.ExternalStorageStrategy;
+import appeng.api.behaviors.GenericInternalInventory;
 import appeng.api.config.Actionable;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEKey;
@@ -44,6 +46,10 @@ import java.util.function.BiConsumer;
  * external storage strategies of their key type on every face: what can be taken out from
  * outside is an output, but only what the runs in the machine make is taken (some packs make FE
  * a key type too: a battery's charge can be taken from outside).
+ * <p>
+ * Putting in: a face with AE2's generic inventory (an ME interface, the gravity factory) takes the
+ * whole amount at once. An item handler is given the whole amount too, as AE2 does: each slot takes
+ * what it can and the rest comes back; it is full when nothing more goes in.
  * Server thread only.
  */
 final class MachineIO {
@@ -249,18 +255,20 @@ final class MachineIO {
         for (Direction face : faces) {
             if (left <= 0)
                 break;
-            if (key instanceof AEItemKey item) {
+            GenericInternalInventory generic = key instanceof AEItemKey || key instanceof AEFluidKey
+                    ? level.getCapability(AECapabilities.GENERIC_INTERNAL_INV, pos, face) : null;
+            if (generic != null) {
+                left -= insertGeneric(generic, key, left);
+            } else if (key instanceof AEItemKey item) {
                 IItemHandler h = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
                 if (h == null)
                     continue;
-                int max = Math.max(1, item.getMaxStackSize());
                 while (left > 0) {
-                    int n = (int) Math.min(max, left);
-                    ItemStack rest = ItemHandlerHelper.insertItemStacked(h, item.toStack(n), false);
-                    int in = n - rest.getCount();
-                    left -= in;
-                    if (in < n)
+                    int n = (int) Math.min(Integer.MAX_VALUE, left);
+                    int in = n - ItemHandlerHelper.insertItemStacked(h, item.toStack(n), false).getCount();
+                    if (in <= 0)
                         break;      // full: next face
+                    left -= in;     // a handler may take only so much a call: ask again
                 }
             } else if (key instanceof AEFluidKey fluid) {
                 IFluidHandler h = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, face);
@@ -282,6 +290,22 @@ final class MachineIO {
                 }
             }
         }
+        return amount - left;
+    }
+
+    /** The slots that hold the key first, then empty ones, as inserting stack by stack would. */
+    private static long insertGeneric(GenericInternalInventory inv, AEKey key, long amount) {
+        if (!inv.canInsert() || !inv.isSupportedType(key))
+            return 0;
+        long left = amount;
+        inv.beginBatch();
+        for (boolean empty : new boolean[] {false, true})
+            for (int s = 0; s < inv.size() && left > 0; s++) {
+                AEKey there = inv.getKey(s);
+                if (empty ? there == null : key.equals(there))
+                    left -= inv.insert(s, key, left, Actionable.MODULATE);
+            }
+        inv.endBatch();
         return amount - left;
     }
 

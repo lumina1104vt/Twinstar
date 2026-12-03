@@ -132,7 +132,6 @@ public final class TwinStarCpu implements ICraftingCPU {
         AmountMap stored = job.inventory();
         AmountMap active = job.outstanding();
         AmountMap later = job.drawLater();
-        AmountMap chanceShort = job.chanceShortages();
         AmountMap lacking = job.shortage();
         // runs lost with a machine taken away: shown on the item the pattern makes
         AmountMap lost = new AmountMap();
@@ -159,8 +158,6 @@ public final class TwinStarCpu implements ICraftingCPU {
                 continue;
             Pattern p = snap.pattern(t.pattern);
             for (int o = 0; o < p.outputCount(); o++) {
-                if (p.isChance(o))
-                    continue;   // comes with a probability: how much is not known before it runs
                 Amount a = p.outputAmount(o).mul(t.remaining());
                 pending.add(p.outputItem(o), a);
                 remaining = remaining.add(a);
@@ -174,8 +171,7 @@ public final class TwinStarCpu implements ICraftingCPU {
         for (var e : job.plan.patternTimes.entries()) {
             Pattern p = snap.pattern(e.getKey());
             for (int o = 0; o < p.outputCount(); o++)
-                if (!p.isChance(o))
-                    start = start.add(p.outputAmount(o).mul(e.getValue()));
+                start = start.add(p.outputAmount(o).mul(e.getValue()));
         }
 
         TreeSet<Integer> items = new TreeSet<>();
@@ -201,7 +197,7 @@ public final class TwinStarCpu implements ICraftingCPU {
             // exact values beside AE2's longs; infinite = more of it is still drawn from an infinite source
             ((BigStatusEntry) entry).twinstar$setBig(new BigStatusAmounts(stored.get(id).bigValue(),
                     active.get(id).bigValue(), pending.get(id).bigValue(), later.get(id).signum() > 0,
-                    chanceShort.get(id).bigValue(), lost.get(id).bigValue(), waiting.contains(id),
+                    lost.get(id).bigValue(), waiting.contains(id),
                     job.wasUnloaded() && active.get(id).signum() > 0, lacking.get(id).bigValue()));
             entries.add(entry);
         }

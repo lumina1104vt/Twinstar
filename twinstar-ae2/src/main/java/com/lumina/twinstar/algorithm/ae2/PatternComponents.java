@@ -11,10 +11,10 @@ public final class PatternComponents {
     private static final DeferredRegister.DataComponents COMPONENTS =
             DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, "twinstar");
 
-    /** On an encoded pattern: outputs that only come with some probability (written by gen_patterns). */
-    public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternChances>> PATTERN_CHANCES =
+    /** Left by older versions on encoded patterns ({@link OldChances}); only read. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<OldChances>> OLD_CHANCES =
             COMPONENTS.registerComponentType("pattern_chances",
-                    b -> b.persistent(PatternChances.CODEC).networkSynchronized(PatternChances.STREAM_CODEC));
+                    b -> b.persistent(OldChances.CODEC).networkSynchronized(OldChances.STREAM_CODEC));
     /** On a hub pattern: the machine faces each material goes in through ("specified" interfaces). */
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternInputFaces>> PATTERN_INPUT_FACES =
             COMPONENTS.registerComponentType("pattern_input_faces",

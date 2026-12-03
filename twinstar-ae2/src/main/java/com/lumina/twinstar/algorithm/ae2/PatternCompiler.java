@@ -36,9 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   but the ledger keeps it for the order's later steps. A hub pattern finished by the black hole takes
  *   the item's own crafting remainder when its pattern gives none (processing patterns never do);</li>
  *   <li>AE2 patterns carry no durability, so TOOL only comes from adapters;</li>
- *   <li>an output listed in the pattern's {@link PatternChances} (written by {@code gen_patterns}
- *   from the recipe) comes only with that probability. Such patterns only run in the hub: one in
- *   an ordinary pattern provider is not used;</li>
+ *   <li>an output a pattern from an older version marked as only coming with some probability
+ *   ({@link OldChances}) is no output: planning never counts on what may not come;</li>
  *   <li>a hub pattern that names a machine ({@link PatternMachines}) is {@code HUB_MACHINE}: sent to
  *   that machine through machine access interfaces, its materials through the faces the pattern
  *   gives them ({@link PatternInputFaces}), or to where it says ({@link PatternInputTargets}): the
@@ -117,9 +116,6 @@ public final class PatternCompiler {
         PatternLocation where = hubInternal ? PatternLocation.HUB_INTERNAL
                 : details instanceof AEProcessingPattern ? PatternLocation.EXTERNAL_PROCESS
                 : PatternLocation.EXTERNAL_CRAFT;
-        PatternChances chances = details.getDefinition().get(PatternComponents.PATTERN_CHANCES.get());
-        if (!hubInternal && chances != null && !chances.entries().isEmpty())
-            return List.of();   // a pattern with probable outputs only runs in the hub
         if (!hubInternal)
             for (IPatternDetails.IInput in : details.getInputs())
                 for (GenericStack g : in.getPossibleInputs())
@@ -145,7 +141,10 @@ public final class PatternCompiler {
             for (Item sub : PatternMachines.subMachinesOf(details.getDefinition()))
                 if (sub != null && !sub.builtInRegistryHolder().is(NO_MACHINE))
                     subs.add(sub);
-        return List.of(translateDeclared(details, where, priority, chances, machine, subs));
+        OldChances maybe = details.getDefinition().get(PatternComponents.OLD_CHANCES.get());
+        if (maybe != null && details.getOutputs().stream().allMatch(o -> maybe.has(o.what())))
+            return List.of();   // nothing it surely makes
+        return List.of(translateDeclared(details, where, priority, maybe, machine, subs));
     }
 
     /** One slot of a processing pattern, as it is: its material, all of it, and nothing left over. */
@@ -171,7 +170,7 @@ public final class PatternCompiler {
         }
     }
 
-    private Pattern translateDeclared(IPatternDetails details, PatternLocation where, int priority, @Nullable PatternChances chances,
+    private Pattern translateDeclared(IPatternDetails details, PatternLocation where, int priority, @Nullable OldChances maybe,
                                       @Nullable Item machine, List<Item> subMachines) {
         Pattern.Builder b = new Pattern.Builder().where(where).priority(priority).source(details);
         if (machine != null) {
@@ -268,11 +267,12 @@ public final class PatternCompiler {
         }
         PatternDispatchDone dispatchDone = details.getDefinition().get(PatternComponents.PATTERN_DISPATCH_DONE.get());
         for (GenericStack out : details.getOutputs()) {
-            double chance = chances == null ? 1 : chances.chanceOf(out.what());
-            b.output(index.idOf(out.what()), Amount.of(out.amount()), chance > 0 && chance < 1 ? chance : 1);
+            if (maybe != null && maybe.has(out.what()))
+                continue;
+            b.output(index.idOf(out.what()), Amount.of(out.amount()));
             if (virtualKeys.test(out.what()))
                 b.virtualOf(index.idOf(out.what()));
-            else if (dispatchDone != null && dispatchDone.has(out.what()) && !(chance > 0 && chance < 1))
+            else if (dispatchDone != null && dispatchDone.has(out.what()))
                 b.dispatchDoneOf(index.idOf(out.what()));
             if (outGuiSlots != null && outGuiSlots.slotOf(out.what()) > 0)
                 b.outputGuiSlot(index.idOf(out.what()), outGuiSlots.slotOf(out.what()));
@@ -281,7 +281,7 @@ public final class PatternCompiler {
             b.byproduct(index.idOf(r.what()), r.amount());
         if (ignoreNbt != null && machine != null)
             for (GenericStack out : details.getOutputs())
-                if (ignoreNbt.ignoresOutput(out.what()))
+                if (ignoreNbt.ignoresOutput(out.what()) && (maybe == null || !maybe.has(out.what())))
                     b.ignoreNbtOf(index.idOf(out.what()));
         return b.allowSubst(subst).energyPerRun(energy).build(nextId.getAndIncrement());
     }

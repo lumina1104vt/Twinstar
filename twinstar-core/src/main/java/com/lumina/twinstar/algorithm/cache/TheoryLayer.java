@@ -807,7 +807,7 @@ public final class TheoryLayer {
             for (int o = 0; o < p.outputCount(); o++) {
                 Integer i = row.get(p.outputItem(o));
                 if (i != null)
-                    a[i][j] = a[i][j].add(Rational.of(p.sureOutputAmount(o)));
+                    a[i][j] = a[i][j].add(Rational.of(p.outputAmount(o)));
             }
             for (int s = 0; s < p.inputCount(); s++) {
                 Integer i = row.get(p.inputItem(s));
@@ -851,9 +851,9 @@ public final class TheoryLayer {
             Pattern p = patterns.get(q);
             for (int o = 0; o < p.outputCount(); o++) {
                 Integer made = row.get(p.outputItem(o));
-                if (made == null || p.isByproduct(o) || p.sureOutputAmount(o).signum() <= 0)
+                if (made == null || p.isByproduct(o) || p.outputAmount(o).signum() <= 0)
                     continue;
-                double outLog = p.sureOutputAmount(o).log10();
+                double outLog = p.outputAmount(o).log10();
                 Map<Integer, Double> eats = new HashMap<>();
                 for (int s = 0; s < p.inputCount(); s++) {
                     Integer i = row.get(p.inputItem(s));

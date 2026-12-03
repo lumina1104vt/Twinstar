@@ -14,10 +14,7 @@ import java.util.List;
  * executor take it), but it is no route to the item: costs, routes and the theory layer's graph only
  * see main products.
  * <p>
- * An output may come only with some probability per run (all of its amount or nothing). Costs
- * count its expected amount; the planner runs the pattern often enough to cover the demand with
- * {@link ChanceRuns#CONFIDENCE} ({@link #runsFor}); what such an output may give beyond that
- * counts as nothing ({@link #sureOutputAmount}). Input slot {@code i} matches AE2's
+ * Input slot {@code i} matches AE2's
  * {@code IPatternDetails.getInputs()[i]} for patterns translated from AE2, so the executor can build
  * the per-slot {@code KeyCounter[]} for {@code pushPattern} directly.
  */
@@ -28,14 +25,11 @@ public final class Pattern {
     private static final int[] NO_ALTERNATIVES = new int[0];
     /** All-zero int arrays of length 0..7, shared by every pattern whose per-input settings are all unset (the plain ones: nearly all). */
     private static final int[][] ZEROS = new int[8][];
-    private static final double[][] ONES = new double[8][];
     private static final boolean[][] NONE = new boolean[8][];
 
     static {
         for (int i = 0; i < 8; i++) {
             ZEROS[i] = new int[i];
-            ONES[i] = new double[i];
-            java.util.Arrays.fill(ONES[i], 1);
             NONE[i] = new boolean[i];
         }
     }
@@ -68,7 +62,6 @@ public final class Pattern {
     private final int[] outputItems;
     private final Amount[] outputAmounts;
     private final boolean[] outputByproduct;
-    private final double[] outputChance;        // 1: always
     private final java.util.Map<Integer, Integer> outputGuiSlots;   // HUB_MACHINE: product item id -> GUI slot it is taken out of
     private final int[] nbtFreeOutputs;         // HUB_MACHINE: products that count whatever their NBT
     private final int[] doneOutputs;            // products that count as made once the run's materials are in (not waited for)
@@ -116,25 +109,17 @@ public final class Pattern {
         List<Integer> oi = new ArrayList<>();
         List<Amount> oa = new ArrayList<>();
         List<Boolean> ob = new ArrayList<>();
-        List<Double> oc = new ArrayList<>();
         for (int i = 0; i < b.outItems.size(); i++) {
             int item = b.outItems.get(i);
             int at = oi.indexOf(item);
             if (at >= 0) {
-                // the same item twice, one with a probability: the expected amount over both
-                Amount a = oa.get(at), c = b.outAmounts.get(i);
-                Amount total = a.add(c);
-                if (oc.get(at) < 1 || b.outChance.get(i) < 1) {
-                    double expected = Math.pow(10, a.log10()) * oc.get(at) + Math.pow(10, c.log10()) * b.outChance.get(i);
-                    oc.set(at, Math.min(1, expected / Math.pow(10, total.log10())));
-                }
+                Amount total = oa.get(at).add(b.outAmounts.get(i));
                 oa.set(at, total);
                 ob.set(at, ob.get(at) && b.outByproduct.get(i));
             } else {
                 oi.add(item);
                 oa.add(b.outAmounts.get(i));
                 ob.add(b.outByproduct.get(i));
-                oc.add(b.outChance.get(i));
             }
         }
         this.outputItems = oi.stream().mapToInt(Integer::intValue).toArray();
@@ -144,11 +129,6 @@ public final class Pattern {
         for (int i = 0; i < ob.size(); i++)
             anyByproduct |= byproduct[i] = ob.get(i);
         this.outputByproduct = !anyByproduct && byproduct.length < NONE.length ? NONE[byproduct.length] : byproduct;
-        double[] chance = oc.stream().mapToDouble(Double::doubleValue).toArray();
-        boolean allSure = chance.length < ONES.length;
-        for (double c : chance)
-            allSure &= c == 1;
-        this.outputChance = allSure ? ONES[chance.length] : chance;
         this.outputGuiSlots = java.util.Map.copyOf(b.outGuiSlots);
         this.nbtFreeOutputs = b.nbtFreeOutputs.stream().mapToInt(Integer::intValue).toArray();
         this.doneOutputs = b.doneOutputs.stream().mapToInt(Integer::intValue).toArray();
@@ -177,7 +157,6 @@ public final class Pattern {
             b += own(alt);
         b += Mem.ints(outputItems) + Mem.refs(outputAmounts.length)
                 + (outputByproduct.length < NONE.length && outputByproduct == NONE[outputByproduct.length] ? 0 : Mem.array(outputByproduct.length, 1))
-                + (outputChance.length < ONES.length && outputChance == ONES[outputChance.length] ? 0 : Mem.doubles(outputChance))
                 + Mem.ints(nbtFreeOutputs) + Mem.ints(subMachines) + Mem.ints(doneOutputs) + Mem.ints(virtualOutputs);
         for (Amount a : outputAmounts)
             b += a.memoryBytes();
@@ -202,10 +181,10 @@ public final class Pattern {
 
     /**
      * Output {@code i} counts as made once a run's materials are all in its machine (or sent): nobody waits for it to
-     * come back. Never an output that comes with a probability.
+     * come back.
      */
     public boolean isDispatchDone(int i) {
-        if (doneOutputs.length == 0 || outputChance[i] < 1)
+        if (doneOutputs.length == 0)
             return false;
         for (int o : doneOutputs)
             if (o == outputItems[i])
@@ -224,7 +203,7 @@ public final class Pattern {
     /** Some output is waited for: a run only ends when it comes back. */
     public boolean hasWaitedOutput() {
         for (int i = 0; i < outputItems.length; i++)
-            if (!isDispatchDone(i) && outputChance[i] >= 1)
+            if (!isDispatchDone(i))
                 return true;
         return false;
     }
@@ -320,63 +299,19 @@ public final class Pattern {
         return outputByproduct[i];
     }
 
-    /** Probability that one run gives output {@code i} (all of its amount); 1 for most outputs. */
-    public double outputChance(int i) {
-        return outputChance[i];
-    }
-
-    public boolean isChance(int i) {
-        return outputChance[i] < 1;
-    }
-
-    public boolean hasChanceOutput() {
-        for (double c : outputChance)
-            if (c < 1)
-                return true;
-        return false;
-    }
-
-    /** What one run surely gives of output {@code i}: nothing for an output that comes with a probability. */
-    public Amount sureOutputAmount(int i) {
-        return outputChance[i] < 1 ? Amount.ZERO : outputAmounts[i];
-    }
-
-    /** {@link #outputAmountOf}, nothing when it comes with a probability. */
-    public Amount sureOutputAmountOf(int item) {
-        for (int i = 0; i < outputItems.length; i++)
-            if (outputItems[i] == item)
-                return sureOutputAmount(i);
-        return Amount.ZERO;
-    }
-
-    /** Probability of {@code item} as an output; 1 when it always comes or is no output. */
-    public double chanceOf(int item) {
-        for (int i = 0; i < outputItems.length; i++)
-            if (outputItems[i] == item)
-                return outputChance[i];
-        return 1;
-    }
-
-    /**
-     * log10 of the expected main amount of {@code item} per run (amount × probability), what costs
-     * count; −∞ ({@link LogMath#ZERO}) when it is no main product.
-     */
+    /** log10 of the main amount of {@code item} per run, what costs count; −∞ ({@link LogMath#ZERO}) when it is no main product. */
     public double mainOutputLog10(int item) {
         for (int i = 0; i < outputItems.length; i++)
             if (outputItems[i] == item)
-                return outputByproduct[i] ? LogMath.ZERO : outputAmounts[i].log10() + Math.log10(outputChance[i]);
+                return outputByproduct[i] ? LogMath.ZERO : outputAmounts[i].log10();
         return LogMath.ZERO;
     }
 
-    /**
-     * Runs that cover {@code demand} of main product {@code item}: a plain division, or for an
-     * output that comes with a probability enough runs for {@link ChanceRuns#CONFIDENCE}.
-     */
+    /** Runs that cover {@code demand} of main product {@code item}. */
     public Amount runsFor(int item, Amount demand) {
         for (int i = 0; i < outputItems.length; i++)
             if (outputItems[i] == item && !outputByproduct[i])
-                return outputChance[i] < 1 ? ChanceRuns.runs(outputAmounts[i], outputChance[i], demand)
-                        : demand.ceilDiv(outputAmounts[i]);
+                return demand.ceilDiv(outputAmounts[i]);
         throw new IllegalArgumentException("P" + id + " makes no " + item);
     }
 
@@ -446,8 +381,6 @@ public final class Pattern {
             sb.append(outputAmounts[i]).append('×').append(outputItems[i]);
             if (outputByproduct[i])
                 sb.append("(BYPRODUCT)");
-            if (outputChance[i] < 1)
-                sb.append('(').append(outputChance[i]).append(')');
         }
         return sb.append(']').toString();
     }
@@ -461,7 +394,6 @@ public final class Pattern {
         private final List<Integer> outItems = new ArrayList<>();
         private final List<Amount> outAmounts = new ArrayList<>();
         private final List<Boolean> outByproduct = new ArrayList<>();
-        private final List<Double> outChance = new ArrayList<>();
         private final java.util.Map<Integer, Integer> outGuiSlots = new java.util.HashMap<>();
         private PatternLocation where = PatternLocation.HUB_INTERNAL;
         private int machine = -1;
@@ -519,38 +451,20 @@ public final class Pattern {
             return output(item, amount, false);
         }
 
-        /** What the recipe leaves behind without the pattern saying so: comes out, but is no route to the item. */
         public Builder byproduct(int item, long amount) {
-            return output(item, Amount.of(amount), true);
+            return byproduct(item, Amount.of(amount));
         }
 
         public Builder byproduct(int item, Amount amount) {
             return output(item, amount, true);
         }
 
-        /** A main product that one run gives (all of {@code amount}) only with probability {@code chance}. */
-        public Builder output(int item, Amount amount, double chance) {
-            if (!(chance > 0 && chance <= 1))
-                throw new IllegalArgumentException("output chance must be in (0, 1]: " + chance);
-            return output(item, amount, false, chance);
-        }
-
-        public Builder output(int item, long amount, double chance) {
-            return output(item, Amount.of(amount), chance);
-        }
-
-        private Builder output(int item, Amount amount, boolean byproduct) {
-            return output(item, amount, byproduct, 1);
-        }
-
-        /** Any output as {@link #outputCount() a built pattern} lists it (restoring a saved pattern). */
-        public Builder output(int item, Amount amount, boolean byproduct, double chance) {
+        public Builder output(int item, Amount amount, boolean byproduct) {
             if (amount.signum() <= 0)
                 throw new IllegalArgumentException("output amount must be positive");
             outItems.add(item);
             outAmounts.add(amount);
             outByproduct.add(byproduct);
-            outChance.add(chance);
             return this;
         }
 

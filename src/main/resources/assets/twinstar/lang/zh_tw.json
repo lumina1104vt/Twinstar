@@ -1,7 +1,6 @@
 {
   "gui.twinstar.infinite": "∞",
   "gui.twinstar.machine_lost": "機器被移除：%s 次的材料留在機器裡",
-  "gui.twinstar.chance_short": "機率產物不足：%s",
   "gui.twinstar.waiting_pattern": "等待樣板：沒有對應的樣板供應器",
   "gui.twinstar.may_be_in_network": "產物可能已進入網路，可按「從網路取回」",
   "gui.twinstar.pull_from_network": "從網路取回",

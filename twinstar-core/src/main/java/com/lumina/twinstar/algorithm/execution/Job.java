@@ -62,13 +62,6 @@ public final class Job {
     final AmountMap toolUses = new AmountMap();
     /** infinite-source items still to be drawn from the network as the job needs them */
     final AmountMap drawLater = new AmountMap();
-    /** patterns run for outputs that come with a probability (Plan.chanceNeeds); key = pattern */
-    final Map<Integer, ChanceProgress> chances = new HashMap<>();
-    /**
-     * what such patterns did not give after all their planned runs: the job waits for it (expected
-     * like a machine's return, so a late arrival, a player's insertion or "pull from network" fills it)
-     */
-    final AmountMap chanceShort = new AmountMap();
     /** runs per pattern lost with a machine that was taken away (its products are no longer waited for) */
     final AmountMap machineLost = new AmountMap();
     /** patterns that had work but nobody offered them at the last try (等樣板) */
@@ -161,7 +154,6 @@ public final class Job {
             recycleGuards.add(r);
             protectedSeeds.add(r.item(), r.seed());
         }
-        plan.chanceNeeds.forEach((p, need) -> chances.put(p, new ChanceProgress(need)));
         for (Map.Entry<Integer, CycleContract> e : plan.contracts.entrySet()) {
             contractStep.put(e.getKey(), 0);
             contractLeft.put(e.getKey(), e.getValue().batches()[0]);
@@ -194,7 +186,7 @@ public final class Job {
     public long memoryBytes() {
         long b = Mem.obj(8 + 4 * 5 + 4 * 30 + 4);
         b += inventory.memoryBytes() + outstanding.memoryBytes() + releasedUnits.memoryBytes() + releasedBytes.memoryBytes()
-                + protectedSeeds.memoryBytes() + drawLater.memoryBytes() + chanceShort.memoryBytes() + machineLost.memoryBytes() + shortage.memoryBytes()
+                + protectedSeeds.memoryBytes() + drawLater.memoryBytes() + machineLost.memoryBytes() + shortage.memoryBytes()
                 + toolUses.memoryBytes() + occupancy.memoryBytes() + delivered.memoryBytes();
         b += Mem.arrayList(tasks.size()) + tasks.size() * Mem.obj(3 * 4 + 2 * 4 + 1);
         for (Task t : tasks)
@@ -210,9 +202,6 @@ public final class Job {
             b += Mem.boxedInt(e.getKey()) + e.getValue().memoryBytes();
         b += Mem.arrayList(recycleGuards.size());      // the guards are the plan's own recycles
         b += Mem.hashMapOfInts(contractStep) + Mem.hashMapOfAmounts(contractLeft);
-        b += Mem.hashMap(chances.size());
-        for (Map.Entry<Integer, ChanceProgress> e : chances.entrySet())
-            b += Mem.boxedInt(e.getKey()) + e.getValue().memoryBytes();
         b += Mem.hashMap(waitingPatterns.size()) + Mem.boxedKeys(waitingPatterns);
         return b + plan.memoryBytes();
     }
@@ -224,7 +213,6 @@ public final class Job {
         drawLater.markKeys(into);
         protectedSeeds.markKeys(into);
         toolUses.markKeys(into);
-        chanceShort.markKeys(into);
         shortage.markKeys(into);
     }
 
@@ -251,7 +239,6 @@ public final class Job {
         return Collections.unmodifiableList(tasks);
     }
 
-    /** 機率產物不足: per item, what the probable outputs did not give after all the planned runs. */
     /** 缺少的材料: what a forced order still lacks from the network. */
     public AmountMap shortage() {
         return shortage.copy();
@@ -265,10 +252,6 @@ public final class Job {
     /** A forced order cancelled because it waited too long. */
     public boolean isTimedOut() {
         return timedOut;
-    }
-
-    public AmountMap chanceShortages() {
-        return chanceShort.copy();
     }
 
     /** Per pattern: runs whose materials stayed in a machine that was taken away. */

@@ -5,7 +5,7 @@ import appeng.api.storage.ISubMenuHost;
 import appeng.blockentity.AEBaseBlockEntity;
 import appeng.menu.implementations.MenuTypeBuilder;
 import com.lumina.twinstar.Twinstar;
-import com.lumina.twinstar.algorithm.ae2.PatternChances;
+import com.lumina.twinstar.algorithm.ae2.OldChances;
 import com.lumina.twinstar.algorithm.ae2.PatternComponents;
 import com.lumina.twinstar.algorithm.ae2.PatternDispatchDone;
 import com.lumina.twinstar.algorithm.ae2.PatternInputFaces;
@@ -33,7 +33,7 @@ import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** The lib's own registrations: the BigInteger test storage, the order menus and the pattern chances component. */
+/** The lib's own registrations: the BigInteger test storage, the order menus and the pattern components. */
 public final class TwinstarContent {
     private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(Twinstar.MODID);
     private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(Twinstar.MODID);
@@ -42,7 +42,7 @@ public final class TwinstarContent {
     private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(Registries.MENU, Twinstar.MODID);
 
     // the pattern components live in the pattern crafting module; kept here under their old names
-    public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternChances>> PATTERN_CHANCES = PatternComponents.PATTERN_CHANCES;
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<OldChances>> OLD_CHANCES = PatternComponents.OLD_CHANCES;
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternInputFaces>> PATTERN_INPUT_FACES = PatternComponents.PATTERN_INPUT_FACES;
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternIgnoreNbt>> PATTERN_IGNORE_NBT = PatternComponents.PATTERN_IGNORE_NBT;
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<PatternInputTargets>> PATTERN_INPUT_TARGETS = PatternComponents.PATTERN_INPUT_TARGETS;
