@@ -1,15 +1,12 @@
 package com.lumina.twinstar.algorithm.cache;
 
-import com.lumina.twinstar.algorithm.model.Deadline;
 import com.lumina.twinstar.algorithm.model.Amount;
 import com.lumina.twinstar.algorithm.model.ByteUnits;
 import com.lumina.twinstar.algorithm.model.InputKind;
 import com.lumina.twinstar.algorithm.model.LogMath;
 import com.lumina.twinstar.algorithm.model.Mem;
 import com.lumina.twinstar.algorithm.model.Pattern;
-import com.lumina.twinstar.algorithm.model.Rational;
 import com.lumina.twinstar.algorithm.model.StockSnapshot;
-import com.lumina.twinstar.algorithm.planning.ExactSimplex;
 import com.lumina.twinstar.metrics.Alloc;
 
 import java.util.ArrayDeque;
@@ -771,11 +768,9 @@ public final class TheoryLayer {
     }
 
     /**
-     * Does the loop grow: is there a mix of its recipes (those whose inputs are members or
-     * obtainable) after which no member is down and the members together are up? Exact (a small
-     * linear feasibility problem in fractions), so branching loops (crystal ⇄ block ⇄ cut block ⇄
-     * smooth block) are judged by what they can do, not by one chosen order. 1 X → 2 X and
-     * seed + dirt → 2 seeds grow; raw iron ⇄ raw iron block does not.
+     * Does the loop grow ({@link Growth}) with its recipes whose inputs are members or obtainable? Branching loops
+     * (crystal ⇄ block ⇄ cut block ⇄ smooth block) are judged by what they can do, not by one chosen order.
+     * 1 X → 2 X and seed + dirt → 2 seeds grow; raw iron ⇄ raw iron block does not.
      */
     private boolean grows(int[] loop, BitSet ok) {
         Map<Integer, Integer> row = new HashMap<>();
@@ -791,150 +786,47 @@ public final class TheoryLayer {
                 if (all)
                     usable.add(q);
             }
-        if (usable.isEmpty())
-            return false;
-        int k = loop.length;
-        int n = usable.size();
-        if (k > Scc.EXACT_LIMIT)
-            return growsByIteration(row, usable);
-        Rational[][] a = new Rational[k + 1][n];
-        Rational[] b = new Rational[k + 1];
-        for (Rational[] r : a)
-            Arrays.fill(r, Rational.ZERO);
-        int j = 0;
+        List<Growth.Column> columns = new ArrayList<>(usable.size());
         for (int q : usable) {
             Pattern p = patterns.get(q);
+            // what one run adds of each member, as a sign and a log10: amounts can be beyond a double
+            Map<Integer, Double> made = new java.util.TreeMap<>(), used = new HashMap<>();
             for (int o = 0; o < p.outputCount(); o++) {
                 Integer i = row.get(p.outputItem(o));
                 if (i != null)
-                    a[i][j] = a[i][j].add(Rational.of(p.outputAmount(o)));
+                    made.merge(i, p.outputAmount(o).log10(), LogMath::add);
             }
             for (int s = 0; s < p.inputCount(); s++) {
                 Integer i = row.get(p.inputItem(s));
                 if (i == null)
                     continue;
                 if (p.inputKind(s) == InputKind.CONSUME || (p.inputKind(s) == InputKind.TOOL && p.inputDurability(s) <= 0))
-                    a[i][j] = a[i][j].sub(Rational.of(p.inputAmount(s)));
+                    used.merge(i, p.inputAmount(s).log10(), LogMath::add);
                 else if (p.inputKind(s) == InputKind.TOOL)
-                    a[i][j] = a[i][j].sub(Rational.of(java.math.BigInteger.ONE, java.math.BigInteger.valueOf(p.inputDurability(s))));
+                    used.merge(i, -Math.log10(p.inputDurability(s)), LogMath::add);
             }
-            for (int i = 0; i < k; i++)
-                a[k][j] = a[k][j].add(a[i][j]);
-            j++;
-        }
-        Arrays.fill(b, Rational.ZERO);
-        b[k] = Rational.ONE;        // scale-free: any growing mix can be scaled to a total of 1
-        try {
-            return ExactSimplex.feasible(a, b, new Deadline(System.nanoTime(), GROWS_NANOS, GROWS_NANOS));
-        } catch (Deadline.PlanTimeoutException e) {
-            return growsByIteration(row, usable);
-        }
-    }
-
-    /** the longest the exact test of one loop may take */
-    private static final long GROWS_NANOS = 2_000_000_000L;
-
-    /**
-     * The same question for a loop too big to solve exactly: with one recipe per member, does a round
-     * of the loop eat less of itself than it makes (spectral radius of "units of a per unit of b"
-     * below 1)? Then running the recipes in the proportions of that matrix's eigenvector leaves every
-     * member up. Starts from each member's first recipe and takes another one where that lowers the
-     * radius. Co-products are not counted, so the answer errs towards "does not grow".
-     */
-    private boolean growsByIteration(Map<Integer, Integer> row, Set<Integer> usable) {
-        int k = row.size();
-        // per member: its recipes, each as (member consumed → units per unit made)
-        List<List<Map<Integer, Double>>> recipes = new ArrayList<>(k);
-        for (int i = 0; i < k; i++)
-            recipes.add(new ArrayList<>());
-        for (int q : usable) {
-            Pattern p = patterns.get(q);
-            for (int o = 0; o < p.outputCount(); o++) {
-                Integer made = row.get(p.outputItem(o));
-                if (made == null || p.isByproduct(o) || p.outputAmount(o).signum() <= 0)
-                    continue;
-                double outLog = p.outputAmount(o).log10();
-                Map<Integer, Double> eats = new HashMap<>();
-                for (int s = 0; s < p.inputCount(); s++) {
-                    Integer i = row.get(p.inputItem(s));
-                    if (i == null)
-                        continue;
-                    if (p.inputKind(s) == InputKind.CONSUME || (p.inputKind(s) == InputKind.TOOL && p.inputDurability(s) <= 0))
-                        eats.merge(i, Math.pow(10, p.inputAmount(s).log10() - outLog), Double::sum);
-                    else if (p.inputKind(s) == InputKind.TOOL)
-                        eats.merge(i, Math.pow(10, -Math.log10(p.inputDurability(s)) - outLog), Double::sum);
-                }
-                recipes.get(made).add(eats);
-            }
-        }
-        // a member nothing makes cannot be eaten either: drop those recipes until nothing changes
-        for (boolean changed = true; changed; ) {
-            changed = false;
-            for (List<Map<Integer, Double>> list : recipes)
-                changed |= list.removeIf(eats -> eats.keySet().stream().anyMatch(i -> recipes.get(i).isEmpty()));
-        }
-        int[] choice = new int[k];
-        double best = radius(recipes, choice);
-        for (int i = 0; i < k && best >= 1 - 1e-6; i++) {
-            int kept = choice[i];
-            for (int c = 0; c < recipes.get(i).size(); c++) {
-                if (c == kept)
-                    continue;
-                choice[i] = c;
-                double r = radius(recipes, choice);
-                if (r < best - 1e-9) {
-                    best = r;
-                    kept = c;
-                }
-            }
-            choice[i] = kept;
-        }
-        return best < 1 - 1e-6;
-    }
-
-    /** Spectral radius of the chosen recipes by power iteration (on M + I, which cannot oscillate); ∞ for none. */
-    private static double radius(List<List<Map<Integer, Double>>> recipes, int[] choice) {
-        int k = choice.length;
-        double[] v = new double[k];
-        int live = 0;
-        for (int i = 0; i < k; i++)
-            if (!recipes.get(i).isEmpty()) {
-                v[i] = 1;
-                live++;
-            }
-        if (live == 0)
-            return Double.POSITIVE_INFINITY;
-        int[][] from = new int[k][];
-        double[][] units = new double[k][];
-        for (int b = 0; b < k; b++) {
-            Map<Integer, Double> eats = recipes.get(b).isEmpty() ? Map.of() : recipes.get(b).get(choice[b]);
-            from[b] = new int[eats.size()];
-            units[b] = new double[eats.size()];
+            double top = Double.NEGATIVE_INFINITY;
+            for (double v : made.values())
+                top = Math.max(top, v);
+            for (double v : used.values())
+                top = Math.max(top, v);
+            java.util.TreeSet<Integer> touched = new java.util.TreeSet<>(made.keySet());
+            touched.addAll(used.keySet());
+            int[] member = new int[touched.size()];
+            double[] amount = new double[member.length];
             int t = 0;
-            for (Map.Entry<Integer, Double> e : eats.entrySet()) {
-                from[b][t] = e.getKey();
-                units[b][t++] = e.getValue();
+            for (int i : touched) {
+                member[t] = i;
+                amount[t++] = (made.containsKey(i) ? Math.pow(10, made.get(i) - top) : 0)
+                        - (used.containsKey(i) ? Math.pow(10, used.get(i) - top) : 0);
             }
+            columns.add(new Growth.Column(member, amount));
         }
-        double logSum = 0;
-        for (int it = 0; it < 2000; it++) {
-            double[] w = v.clone();
-            for (int b = 0; b < k; b++)
-                for (int t = 0; t < from[b].length; t++)
-                    w[from[b][t]] += units[b][t] * v[b];
-            double max = 0;
-            for (double x : w)
-                max = Math.max(max, x);
-            if (!Double.isFinite(max) || max <= 0)
-                return Double.POSITIVE_INFINITY;
-            for (int i = 0; i < k; i++)
-                w[i] /= max;
-            v = w;
-            if (it >= 1500)
-                logSum += Math.log(max);
-        }
-        return Math.exp(logSum / 500) - 1;
+        return Growth.grows(loop.length, columns, System.nanoTime() + GROWS_NANOS);
     }
+
+    /** the longest the test of one loop may take */
+    private static final long GROWS_NANOS = 2_000_000_000L;
 
     /**
      * Edges of the graph the components are built on: only what carries cost. A consumed or tool

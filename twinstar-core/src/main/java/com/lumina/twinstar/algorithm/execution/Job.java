@@ -58,6 +58,8 @@ public final class Job {
     final List<Plan.Recycle> recycleGuards = new ArrayList<>();
     final Map<Integer, Integer> contractStep = new HashMap<>();
     final Map<Integer, Amount> contractLeft = new HashMap<>();
+    /** read from the plan when first asked (the same after loading a save) */
+    private @Nullable OrderGates gates;
     /** durability tools: runs used so far per tool item */
     final AmountMap toolUses = new AmountMap();
     /** infinite-source items still to be drawn from the network as the job needs them */
@@ -114,6 +116,12 @@ public final class Job {
 
     public void setFinalSink(@Nullable FinalSink sink) {
         this.sink = sink;
+    }
+
+    OrderGates gates() {
+        if (gates == null)
+            gates = new OrderGates(plan.contracts, snap, plan.patternTimes.keys());
+        return gates;
     }
 
     Job(long id, Plan plan, Snapshot snap, long nowNanos) {

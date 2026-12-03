@@ -510,33 +510,50 @@ final class PolicyCycles {
                 return;
             distinct.add(q);
         }
-        int[] pats = distinct.stream().mapToInt(Integer::intValue).toArray();
-        for (AmountMap option : seeds(pats, members).options())
-            if (canSeed(option, members, distinct))
-                return;
+        if (canStart(members, distinct))
+            return;
         for (int m : group)
             layer.logCost[m] = Math.max(layer.logCost[m], TheoryLayer.LOG_HIGH);
     }
 
-    /** Every seed of {@code option} is in stock, or made by a possible route that takes nothing from the loop. */
-    private boolean canSeed(AmountMap option, Set<Integer> members, Set<Integer> loopPatterns) {
-        for (int y : option.keys()) {
-            if (layer.infinite.get(y) || !layer.noStock.get(y))
-                continue;
-            boolean made = false;
-            for (int q : layer.producers[y]) {
-                if (loopPatterns.contains(q) || takesFrom(q, members))
+    /**
+     * Pretending nothing is used up, can every pattern of the loop be reached from the members that are in stock or made
+     * by a possible route that takes nothing from the loop?
+     */
+    private boolean canStart(Set<Integer> members, Set<Integer> loopPatterns) {
+        Set<Integer> have = new java.util.HashSet<>();
+        for (int y : members)
+            if (layer.infinite.get(y) || !layer.noStock.get(y) || madeOutside(y, members, loopPatterns))
+                have.add(y);
+        List<Integer> waiting = new ArrayList<>(loopPatterns);
+        boolean moved = true;
+        while (moved) {
+            moved = false;
+            for (var it = waiting.iterator(); it.hasNext(); ) {
+                Pattern p = layer.patterns.get(it.next());
+                boolean ready = true;
+                for (int s = 0; s < p.inputCount() && ready; s++)
+                    ready = !members.contains(p.inputItem(s)) || have.contains(p.inputItem(s));
+                if (!ready)
                     continue;
-                layer.computeRunCost(q);
-                if (layer.unitCost(q, y) != LogMath.INF) {
-                    made = true;
-                    break;
-                }
+                it.remove();
+                moved = true;
+                for (int o = 0; o < p.outputCount(); o++)
+                    have.add(p.outputItem(o));
             }
-            if (!made)
-                return false;
         }
-        return true;
+        return waiting.isEmpty();
+    }
+
+    private boolean madeOutside(int y, Set<Integer> members, Set<Integer> loopPatterns) {
+        for (int q : layer.producers[y]) {
+            if (loopPatterns.contains(q) || takesFrom(q, members))
+                continue;
+            layer.computeRunCost(q);
+            if (layer.unitCost(q, y) != LogMath.INF)
+                return true;
+        }
+        return false;
     }
 
     private boolean takesFrom(int q, Set<Integer> members) {
@@ -552,11 +569,11 @@ final class PolicyCycles {
      * of the members up front is an option. {@code best} needs the fewest; {@code growth}: with it
      * the loop ends up with more members than it started with.
      */
-    private record Seeds(List<AmountMap> options, AmountMap best, boolean growth) {
+    private record Seeds(AmountMap items, boolean growth) {
     }
 
     /**
-     * The patterns of a big loop so that each comes after the ones that feed it, as far as a loop
+     * The patterns of a loop so that each comes after the ones that feed it, as far as a loop
      * allows: next is always the pattern with the fewest member inputs nobody before it makes (among
      * equals, the one more patterns wait for).
      */
@@ -599,66 +616,49 @@ final class PolicyCycles {
         return order;
     }
 
-    private Seeds seeds(int[] pats, Set<Integer> members) {
-        AmountMap bestSeeds = null;
-        Amount bestTotal = null;
-        boolean growth = false;
-        List<AmountMap> options = new ArrayList<>();
-        Set<String> seen = new java.util.HashSet<>();
-        // a big loop: one round in feeding order, so only what the loop feeds back is needed up front
-        // (every rotation of an arbitrary order would ask for most members, and cost quadratic time)
-        boolean big = pats.length > Scc.EXACT_LIMIT;
-        if (big)
-            pats = feedingOrder(pats, members);
-        int rotations = big ? 1 : pats.length;
-        for (int r = 0; r < rotations; r++) {
-            Amount[] runs = roundRuns(pats, r, members);
-            AmountMap seeds = new AmountMap();
-            AmountMap inv = new AmountMap();
-            for (int t = 0; t < pats.length; t++) {
-                Pattern p = layer.patterns.get(pats[(r + t) % pats.length]);
-                for (int s = 0; s < p.inputCount(); s++) {
-                    int y = p.inputItem(s);
-                    if (!members.contains(y))
-                        continue;
-                    Amount need = p.inputKind(s) == InputKind.TOOL ? Amount.ONE
-                            : p.inputKind(s) == InputKind.CONSUME ? p.inputAmount(s).mul(runs[t]) : p.inputAmount(s);
-                    Amount have = inv.get(y);
-                    if (have.compareTo(need) < 0) {
-                        seeds.add(y, need.sub(have));
-                        inv.set(y, need);
-                    }
-                    if (p.inputKind(s) == InputKind.CONSUME)
-                        inv.sub(y, need);
+    /**
+     * What one round of the loop in feeding order needs up front, and whether the round leaves more than that. What a
+     * job really starts from is found by the planner, from its runs; this says what the loop is like.
+     */
+    private Seeds seeds(int[] loop, Set<Integer> members) {
+        int[] pats = feedingOrder(loop, members);
+        Amount[] runs = roundRuns(pats, members);
+        AmountMap seeds = new AmountMap();
+        AmountMap inv = new AmountMap();
+        for (int t = 0; t < pats.length; t++) {
+            Pattern p = layer.patterns.get(pats[t]);
+            for (int s = 0; s < p.inputCount(); s++) {
+                int y = p.inputItem(s);
+                if (!members.contains(y))
+                    continue;
+                Amount need = p.inputKind(s) == InputKind.TOOL ? Amount.ONE
+                        : p.inputKind(s) == InputKind.CONSUME ? p.inputAmount(s).mul(runs[t]) : p.inputAmount(s);
+                Amount have = inv.get(y);
+                if (have.compareTo(need) < 0) {
+                    seeds.add(y, need.sub(have));
+                    inv.set(y, need);
                 }
-                for (int o = 0; o < p.outputCount(); o++)
-                    if (members.contains(p.outputItem(o)))
-                        inv.add(p.outputItem(o), p.outputAmount(o).mul(runs[t]));
+                if (p.inputKind(s) == InputKind.CONSUME)
+                    inv.sub(y, need);
             }
-            Amount total = seeds.total();
-            if (seen.add(seeds.toString()))
-                options.add(seeds);
-            if (bestTotal == null || total.compareTo(bestTotal) < 0) {
-                bestTotal = total;
-                bestSeeds = seeds;
-                growth = inv.total().compareTo(total) > 0;
-            }
+            for (int o = 0; o < p.outputCount(); o++)
+                if (members.contains(p.outputItem(o)))
+                    inv.add(p.outputItem(o), p.outputAmount(o).mul(runs[t]));
         }
-        return new Seeds(options, bestSeeds, growth);
+        return new Seeds(seeds, inv.total().compareTo(seeds.total()) > 0);
     }
 
     /**
-     * Runs of each pattern in one round starting at pattern {@code r}: the last runs once, each one
-     * before it as often as the ones after it need of what it makes (8 dust for one run of the seed
-     * pattern = 8 crushings). Running each pattern once would ask for too small a seed whenever a
-     * pattern takes more of a member than the one before it makes.
+     * Runs of each pattern in one round: the last runs once, each one before it as often as the ones after it need of
+     * what it makes (8 dust for one run of the seed pattern = 8 crushings). Running each pattern once would ask for too
+     * small a seed whenever a pattern takes more of a member than the one before it makes.
      */
-    private Amount[] roundRuns(int[] pats, int r, Set<Integer> members) {
+    private Amount[] roundRuns(int[] pats, Set<Integer> members) {
         int n = pats.length;
         Amount[] runs = new Amount[n];
         AmountMap wanted = new AmountMap();     // members the later patterns of the round still need
         for (int t = n - 1; t >= 0; t--) {
-            Pattern p = layer.patterns.get(pats[(r + t) % n]);
+            Pattern p = layer.patterns.get(pats[t]);
             Amount run = Amount.ONE;
             for (int o = 0; o < p.outputCount(); o++) {
                 int y = p.outputItem(o);
@@ -864,22 +864,15 @@ final class PolicyCycles {
                 net[i][j] = v;
             }
 
-        // seeds: run each pattern once, try every rotation, keep the one needing the fewest members up front
         Seeds found = seeds(pats, members);
-        AmountMap bestSeeds = found.best();
         boolean growth = found.growth();
-        List<AmountMap> options = new ArrayList<>(found.options());
-        int[] seedItems = bestSeeds.keys();
+        int[] seedItems = found.items().keys();
         Amount[] seedAmounts = new Amount[seedItems.length];
         for (int i = 0; i < seedItems.length; i++)
-            seedAmounts[i] = bestSeeds.get(seedItems[i]);
-        AmountMap first = bestSeeds;
-        options.remove(first);
-        options.sort(java.util.Comparator.comparing(AmountMap::total));     // stable: rotation order on ties
-        options.add(0, first);
+            seedAmounts[i] = found.items().get(seedItems[i]);
 
         layer.building.add(new Scc(index, group.clone(), policy, pats, growth ? SccKind.GROWTH : SccKind.ENTANGLED,
-                seedItems, seedAmounts, options.toArray(AmountMap[]::new), net));
+                seedItems, seedAmounts, net));
         sccBom(group, policy, members);
     }
 

@@ -1,14 +1,13 @@
-package com.lumina.twinstar.algorithm.planning;
+package com.lumina.twinstar.algorithm.cache;
 
 import com.lumina.twinstar.algorithm.model.Deadline;
 import com.lumina.twinstar.algorithm.model.Rational;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * Two-phase simplex in exact fractions with Bland's rule (no cycling). Only for the small systems
  * of policy cycles (D): the macro pattern's run counts and the Petri-net state equation.
  */
-public final class ExactSimplex {
+final class ExactSimplex {
     private static final int MAX_PIVOTS = 10_000;
 
     private ExactSimplex() {
@@ -31,12 +30,12 @@ public final class ExactSimplex {
      * min c·x subject to A x ≥ b, x ≥ 0. Returns null when infeasible or unbounded (c ≥ 0 in every
      * use here, so unbounded does not happen).
      */
-    public static Rational @Nullable [] minimize(Rational[] c, Rational[][] a, Rational[] b) {
+    public static Rational [] minimize(Rational[] c, Rational[][] a, Rational[] b) {
         return minimize(c, a, b, Deadline.NONE);
     }
 
     /** As above; throws {@link Deadline.PlanTimeoutException} past the hard limit of {@code dl}. */
-    public static Rational @Nullable [] minimize(Rational[] c, Rational[][] a, Rational[] b, Deadline dl) {
+    public static Rational [] minimize(Rational[] c, Rational[][] a, Rational[] b, Deadline dl) {
         int m = a.length;
         int n = c.length;
         if (m == 0) {
