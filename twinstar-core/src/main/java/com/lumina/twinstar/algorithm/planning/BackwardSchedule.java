@@ -78,7 +78,7 @@ final class BackwardSchedule {
             for (int o = 0; o < p.outputCount(); o++) {
                 int i = index.applyAsInt(p.outputItem(o));
                 if (i >= 0)
-                    gives[j][at.indexOf(i)] = p.sureOutputAmount(o);
+                    gives[j][at.indexOf(i)] = p.outputAmount(o);
             }
         }
     }

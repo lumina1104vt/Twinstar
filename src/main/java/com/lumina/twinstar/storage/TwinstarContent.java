@@ -4,7 +4,7 @@ import appeng.api.storage.ISubMenuHost;
 import appeng.blockentity.AEBaseBlockEntity;
 import appeng.menu.implementations.MenuTypeBuilder;
 import com.lumina.twinstar.Twinstar;
-import com.lumina.twinstar.algorithm.ae2.PatternChances;
+import com.lumina.twinstar.algorithm.ae2.OldChances;
 import com.lumina.twinstar.algorithm.ae2.PatternData;
 import com.lumina.twinstar.algorithm.ae2.PatternComponents;
 import com.lumina.twinstar.algorithm.ae2.PatternDispatchDone;
@@ -41,8 +41,8 @@ public final class TwinstarContent {
             DeferredRegister.create(ForgeRegistries.BLOCK_ENTITY_TYPES, Twinstar.MODID);
     private static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(ForgeRegistries.MENU_TYPES, Twinstar.MODID);
 
-    /** On an encoded pattern: outputs that only come with some probability (written by gen_patterns). */
-    public static final PatternData<PatternChances> PATTERN_CHANCES = PatternComponents.PATTERN_CHANCES;
+    /** Left by older versions on encoded patterns; only read. */
+    public static final PatternData<OldChances> OLD_CHANCES = PatternComponents.OLD_CHANCES;
     /** On a hub pattern: the machine faces each material goes in through ("specified" interfaces). */
     public static final PatternData<PatternInputFaces> PATTERN_INPUT_FACES = PatternComponents.PATTERN_INPUT_FACES;
     /** The materials and products of a hub pattern whose NBT does not matter. */

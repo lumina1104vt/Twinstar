@@ -5,8 +5,6 @@ import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import com.lumina.twinstar.Twinstar;
-import com.lumina.twinstar.algorithm.ae2.PatternChances;
-import com.lumina.twinstar.storage.TwinstarContent;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
@@ -63,14 +61,12 @@ import java.util.TreeMap;
  *   <li>everything else (furnaces, smithing, mod machines) → processing patterns from what the
  *   player's JEI shows (the vanilla recipe interface has no amounts for most mod machines, no fluids
  *   and only the first output): every input slot's first option with its amount, every output.
- *   Outputs that come only with some probability ({@link RecipeChances}, from the server's recipe
- *   by the id JEI gives) are marked on the pattern ({@link PatternChances}). Items left behind
+ *   every output JEI shows is written, also one that only comes sometimes: the player takes it off. Items left behind
  *   that JEI does not show as outputs (the bucket of a water bucket) are not written: an output
  *   written in a pattern is a main product to the engine, and a remainder is not one.</li>
  * </ul>
  * The JEI part needs a player with JEI to run the command (the server asks the player's client).
- * Left out: recipes JEI has no id for or the server does not know (their outputs' probabilities
- * cannot be read), smithing trims (one recipe per armour × trim × material), the anvil, recipes with
+ * Left out: recipes JEI has no id for or the server does not know , smithing trims (one recipe per armour × trim × material), the anvil, recipes with
  * a slot AE2 cannot hold, special recipes (fireworks, map cloning) and pure A → A recipes (only the
  * result item goes in). The summary counts them, per JEI category. Every pattern is decoded once;
  * one AE2 does not accept as crafting/stonecutting is made as a processing pattern instead.
@@ -287,16 +283,9 @@ public final class PatternGen {
                 JeiRecipes.Converted c = JeiRecipes.convert(r, level, jeiTally);
                 if (c != null) {
                     pattern = PatternDetailsHelper.encodeProcessingPattern(c.patternInputs().toArray(new GenericStack[0]), c.patternOutputs().toArray(new GenericStack[0]));
-                    if (!c.chances().isEmpty()) {
-                        List<PatternChances.Entry> entries = new ArrayList<>();
-                        c.chances().forEach((k, p) -> entries.add(new PatternChances.Entry(k, p)));
-                        TwinstarContent.PATTERN_CHANCES.set(pattern, new PatternChances(entries));
-                    }
                     if (PatternDetailsHelper.decodePattern(pattern, level) == null) {
                         pattern = null;
                         jeiTally.unholdable++;
-                    } else {
-                        jeiTally.chances(c);
                     }
                 }
             } catch (RuntimeException e) {
@@ -369,9 +358,6 @@ public final class PatternGen {
         String summary() {
             StringBuilder sb = new StringBuilder("[雙星] 生成樣板：合成 " + crafting + "、切石機 " + stonecutting);
             sb.append(mode == ProcessingTo.NONE ? "（不生成處理樣板）" : "、處理 " + processing);
-            if (jeiTally.chanceRecipes > 0)
-                sb.append("（其中 ").append(jeiTally.chanceRecipes).append(" 張有機率產物，共 ").append(jeiTally.chanceOutputs)
-                        .append(" 個機率輸出）");
             sb.append("；略過 ").append(skipped).append(" 條特殊或無法讀取的配方");
             sb.append(jeiTally.leftOut());
             int self = selfLoops + jeiTally.selfLoops;

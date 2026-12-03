@@ -5,7 +5,8 @@ public final class PatternComponents {
     private PatternComponents() {
     }
 
-    public static final PatternData<PatternChances> PATTERN_CHANCES = new PatternData<>("pattern_chances", PatternChances.CODEC);
+    /** Left by older versions on encoded patterns ({@link OldChances}); only read. */
+    public static final PatternData<OldChances> OLD_CHANCES = new PatternData<>("pattern_chances", OldChances.CODEC);
     public static final PatternData<PatternInputFaces> PATTERN_INPUT_FACES = new PatternData<>("pattern_input_faces", PatternInputFaces.CODEC);
     public static final PatternData<PatternIgnoreNbt> PATTERN_IGNORE_NBT = new PatternData<>("pattern_ignore_nbt", PatternIgnoreNbt.CODEC);
     public static final PatternData<PatternInputTargets> PATTERN_INPUT_TARGETS = new PatternData<>("pattern_input_targets", PatternInputTargets.CODEC);

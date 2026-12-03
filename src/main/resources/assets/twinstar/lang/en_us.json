@@ -1,7 +1,6 @@
 {
   "gui.twinstar.infinite": "∞",
   "gui.twinstar.machine_lost": "Machine removed: %s runs left in it",
-  "gui.twinstar.chance_short": "Probable output short: %s",
   "gui.twinstar.waiting_pattern": "Waiting for pattern: no provider has it",
   "gui.twinstar.may_be_in_network": "Products may be in the network; use Pull from Network",
   "gui.twinstar.pull_from_network": "Pull back",

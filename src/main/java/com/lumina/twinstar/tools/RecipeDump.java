@@ -55,8 +55,7 @@ import java.util.Set;
  * </ul>
  * Format 3: {@code items} = key names (index = id in the file; items and fluids), compared like
  * the engine's {@code ItemIndex} (key + data components; see {@link KeyNames}); each recipe has
- * {@code in} = [count, [key, alternatives…]] per distinct ingredient, {@code out} = [key, count]
- * or [key, count, probability] for an output that does not always come.
+ * {@code in} = [count, [key, alternatives…]] per distinct ingredient, {@code out} = [key, count].
  * <ul>
  *   <li>crafting and stonecutter recipes, from the server: a third element {@code "container"} in
  *   {@code in} when the item comes back unchanged, {@code rem} = [key, count] for other items left
@@ -206,7 +205,6 @@ public final class RecipeDump {
                     continue;
                 }
                 tally.made(r.category());
-                tally.chances(c);
                 recipes.add(jeiRecipe(c, r.category(), ids));
                 fromJei++;
             }
@@ -223,8 +221,6 @@ public final class RecipeDump {
                 return;
             }
             StringBuilder sb = new StringBuilder("[雙星] 合成表已匯出：" + recipes.size() + " 條（其中從 JEI 讀取 " + fromJei + " 條");
-            if (tally.chanceRecipes > 0)
-                sb.append("，").append(tally.chanceRecipes).append(" 條有機率產物");
             sb.append("）；略過 ").append(skipped).append(" 條特殊或無法讀取的配方");
             sb.append(tally.leftOut());
             int self = selfRecipes + tally.selfLoops;
@@ -280,9 +276,6 @@ public final class RecipeDump {
             JsonArray o = new JsonArray();
             o.add(id(key, ids));
             o.add(count);
-            Double chance = c.chances().get(key);
-            if (chance != null)
-                o.add(chance);
             out.add(o);
         });
         json.add("out", out);

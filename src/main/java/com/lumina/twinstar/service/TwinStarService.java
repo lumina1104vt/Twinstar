@@ -1103,12 +1103,11 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
 
     /**
      * {@code output}: the main output of the run fed (or the first run in it); {@code fed} /
-     * {@code total}: amounts of the run fed; {@code runsIn}: runs in the machine; {@code chance}:
-     * that run's pattern has outputs that come only with a probability.
+     * {@code total}: amounts of the run fed; {@code runsIn}: runs in the machine.
      */
-    public record MachineView(MachineState state, @Nullable AEKey output, long fed, long total, long runsIn, boolean chance) {
+    public record MachineView(MachineState state, @Nullable AEKey output, long fed, long total, long runsIn) {
         public static MachineView of(MachineState state) {
-            return new MachineView(state, null, 0, 0, 0, false);
+            return new MachineView(state, null, 0, 0, 0);
         }
     }
 
@@ -1170,14 +1169,12 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             return MachineView.of(isPatternMachine(access) ? MachineState.IDLE : MachineState.NO_PATTERN);
         Pattern p = s.job().snapshot().pattern(s.pattern());
         AEKey out = null;
-        boolean chance = false;
         for (int o = 0; o < p.outputCount(); o++) {
             if (out == null && !p.isByproduct(o))
                 out = index.keyOf(p.outputItem(o));
-            chance |= p.isChance(o);
         }
         return new MachineView(s.feeding() ? MachineState.FEEDING : MachineState.WORKING, out, s.fed(), s.total(),
-                s.runsIn().saturatedLong(), chance);
+                s.runsIn().saturatedLong());
     }
 
     /** The item of the machine set on an interface, or null. */

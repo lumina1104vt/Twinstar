@@ -162,7 +162,6 @@ public final class JobStore {
                 s.putInt("k", key(p.outputItem(o)));
                 s.putString("a", amount(p.outputAmount(o)));
                 s.putBoolean("by", p.isByproduct(o));
-                s.putDouble("chance", p.outputChance(o));
                 s.putInt("guiSlot", p.outputGuiSlotOf(p.outputItem(o)));
                 out.add(s);
             }
@@ -321,18 +320,6 @@ public final class JobStore {
             t.put("contracts", contracts);
             t.put("toolUses", amounts(job.toolUses, this::key));
             t.put("drawLater", amounts(job.drawLater, this::key));
-            DataList chances = new DataList();
-            job.chances.forEach((p, c) -> {
-                Data s = new Data();
-                s.putInt("p", pattern(job, p));
-                s.putString("runsDone", amount(c.runsDone));
-                s.put("got", amounts(c.got, this::key));
-                s.putBoolean("expected", c.expected);
-                s.putBoolean("marked", c.marked);
-                chances.add(s);
-            });
-            t.put("chances", chances);
-            t.put("chanceShort", amounts(job.chanceShort, this::key));
             t.put("shortage", amounts(job.shortage, this::key));
             t.putBoolean("forced", job.forced);
             t.put("machineLost", amounts(job.machineLost, p -> pattern(job, p)));
@@ -388,15 +375,6 @@ public final class JobStore {
                 recycles.add(s);
             }
             t.put("recycles", recycles);
-            DataList chanceNeeds = new DataList();
-            plan.chanceNeeds.forEach((p, need) -> {
-                Data s = new Data();
-                s.putInt("p", pattern(job, p));
-                s.put("items", amounts(need.items(), this::key));
-                s.putString("sureRuns", amount(need.sureRuns()));
-                chanceNeeds.add(s);
-            });
-            t.put("chanceNeeds", chanceNeeds);
             return t;
         }
     }
@@ -571,7 +549,7 @@ public final class JobStore {
                     b.guiSlot(s.getInt("guiSlot"));
             }
             for (Data s : t.getList("out")) {
-                b.output(item(s.getInt("k")), amount(s.getString("a")), s.getBoolean("by"), s.getDouble("chance"));
+                b.output(item(s.getInt("k")), amount(s.getString("a")), s.getBoolean("by"));
                 if (s.getInt("guiSlot") > 0)
                     b.outputGuiSlot(item(s.getInt("k")), s.getInt("guiSlot"));
             }
@@ -649,19 +627,6 @@ public final class JobStore {
             }
             amounts(t.getList("toolUses"), this::item, job.toolUses, false);
             amounts(t.getList("drawLater"), this::item, job.drawLater, false);
-            for (Data s : t.getList("chances")) {
-                int p = pattern(s.getInt("p"));
-                Plan.ChanceNeed need = plan.chanceNeeds.get(p);
-                if (need == null)
-                    continue;
-                ChanceProgress c = new ChanceProgress(need);
-                c.runsDone = amount(s.getString("runsDone"));
-                amounts(s.getList("got"), this::item, c.got, false);
-                c.expected = s.getBoolean("expected");
-                c.marked = s.getBoolean("marked");
-                job.chances.put(p, c);
-            }
-            amounts(t.getList("chanceShort"), this::item, job.chanceShort, false);
             amounts(t.getList("shortage"), this::item, job.shortage, false);
             job.forced = t.getBoolean("forced");
             amounts(t.getList("machineLost"), this::pattern, job.machineLost, false);
@@ -696,17 +661,12 @@ public final class JobStore {
                     ids[i] = pattern(pats[i]);
                 recycles.add(new Plan.Recycle(item(s.getInt("k")), amount(s.getString("seed")), ids));
             }
-            Map<Integer, Plan.ChanceNeed> chanceNeeds = new HashMap<>();
-            for (Data s : t.getList("chanceNeeds")) {
-                chanceNeeds.put(pattern(s.getInt("p")), new Plan.ChanceNeed(amounts(s.getList("items"), this::item),
-                        amount(s.getString("sureRuns"))));
-            }
             return Plan.restore(item(t.getInt("target")), amount(t.getString("amount")),
                     amounts(t.getList("patternTimes"), this::pattern),
                     amounts(t.getList("pulled"), this::item),
                     amounts(t.getList("drawLater"), this::item),
                     amounts(t.getList("leftover"), this::item),
-                    amount(t.getString("usage")), contracts, loopSeeds, recycles, chanceNeeds);
+                    amount(t.getString("usage")), contracts, loopSeeds, recycles);
         }
     }
 

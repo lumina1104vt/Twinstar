@@ -632,7 +632,7 @@ final class PolicyCycles {
                         inv.sub(y, need);
                 }
                 for (int o = 0; o < p.outputCount(); o++)
-                    if (members.contains(p.outputItem(o)) && !p.isChance(o))
+                    if (members.contains(p.outputItem(o)))
                         inv.add(p.outputItem(o), p.outputAmount(o).mul(runs[t]));
             }
             Amount total = seeds.total();
@@ -662,14 +662,14 @@ final class PolicyCycles {
             Amount run = Amount.ONE;
             for (int o = 0; o < p.outputCount(); o++) {
                 int y = p.outputItem(o);
-                if (!members.contains(y) || p.isChance(o) || p.outputAmount(o).signum() <= 0 || wanted.get(y).signum() <= 0)
+                if (!members.contains(y) || p.outputAmount(o).signum() <= 0 || wanted.get(y).signum() <= 0)
                     continue;
                 run = run.max(wanted.get(y).ceilDiv(p.outputAmount(o)));
             }
             runs[t] = run;
             for (int o = 0; o < p.outputCount(); o++) {
                 int y = p.outputItem(o);
-                if (members.contains(y) && !p.isChance(o))
+                if (members.contains(y))
                     wanted.set(y, wanted.get(y).sub(p.outputAmount(o).mul(run)).clampNonNegative());
             }
             for (int s = 0; s < p.inputCount(); s++)
@@ -852,7 +852,7 @@ final class PolicyCycles {
         for (int i = 0; i < k; i++)
             for (int j = 0; j < pats.length; j++) {
                 Pattern p = layer.patterns.get(pats[j]);
-                Rational v = Rational.of(p.sureOutputAmountOf(group[i]));
+                Rational v = Rational.of(p.outputAmountOf(group[i]));
                 for (int s = 0; s < p.inputCount(); s++) {
                     if (p.inputItem(s) != group[i])
                         continue;

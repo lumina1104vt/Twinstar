@@ -57,13 +57,6 @@ class DispatchLedgerTest {
     }
 
     @Test
-    void anOutputWithAProbabilityIsNeverDoneOnDispatch() {
-        Pattern p = build(b -> b.input(PLATE, 1).output(CHANCY, 1, 0.5).dispatchDoneOf(CHANCY).output(ALLOY, 1));
-        assertFalse(p.isDispatchDone(0));
-        assertTrue(DispatchLedger.credits(p, Amount.ONE).isEmpty());
-    }
-
-    @Test
     void noRunsCreditNothing() {
         Pattern p = build(b -> b.input(PLATE, 4).output(MARK, 1).virtualOf(MARK));
         assertTrue(DispatchLedger.credits(p, Amount.ZERO).isEmpty());

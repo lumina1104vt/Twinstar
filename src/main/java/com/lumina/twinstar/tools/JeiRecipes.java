@@ -28,11 +28,9 @@ final class JeiRecipes {
 
     /**
      * A recipe that makes a processing pattern. {@code inputs}: per distinct option list (first
-     * option first) its amount, the first option's; {@code outputs}: per key its amount, with the
-     * probability of the outputs that do not always come.
+     * option first) its amount, the first option's; {@code outputs}: per key its amount, all JEI shows.
      */
-    record Converted(RecipeHolder<?> holder, Map<List<AEKey>, Long> inputs, Map<AEKey, Long> outputs,
-                     Map<AEKey, Double> chances) {
+    record Converted(RecipeHolder<?> holder, Map<List<AEKey>, Long> inputs, Map<AEKey, Long> outputs) {
         /** The inputs as a processing pattern takes them: first options, merged by key. */
         List<GenericStack> patternInputs() {
             Map<AEKey, Long> merged = new LinkedHashMap<>();
@@ -53,7 +51,7 @@ final class JeiRecipes {
     static final class Tally {
         /** per JEI category: patterns made, recipes left out */
         final Map<ResourceLocation, int[]> perCategory = new TreeMap<>();
-        int noId, unknown, trims, special, selfLoops, unholdable, chanceOutputs, chanceRecipes;
+        int noId, unknown, trims, special, selfLoops, unholdable;
         final List<String> unknownIds = new ArrayList<>();
         final List<String> selfLoopIds = new ArrayList<>();
 
@@ -65,19 +63,11 @@ final class JeiRecipes {
             perCategory.computeIfAbsent(category, k -> new int[2])[1] += n;
         }
 
-        /** Counts a recipe that was made, for the probability part of the summary. */
-        void chances(Converted c) {
-            if (!c.chances().isEmpty()) {
-                chanceRecipes++;
-                chanceOutputs += c.chances().size();
-            }
-        }
-
         /** The left-out part of a summary ("、" before each item), empty when nothing was. */
         String leftOut() {
             StringBuilder sb = new StringBuilder();
             if (noId + unknown > 0) {
-                sb.append("、").append(noId + unknown).append(" 條判斷不了機率的配方（JEI 沒有 ID ").append(noId)
+                sb.append("、").append(noId + unknown).append(" 條伺服器對不上的配方（JEI 沒有 ID ").append(noId)
                         .append("，伺服器找不到 ").append(unknown);
                 if (!unknownIds.isEmpty())
                     sb.append("：").append(String.join("、", unknownIds)).append(unknown > unknownIds.size() ? "…" : "");
@@ -113,7 +103,7 @@ final class JeiRecipes {
 
     /**
      * {@code r} as a processing pattern, or null (counted in {@code tally}) when it makes none: no
-     * id or one the server does not know (the probabilities are read from the server's recipe), a
+     * id or one the server does not know, a
      * crafting or stonecutter recipe (made from the server's recipe), a smithing trim, a special
      * recipe, pure A → A, or a slot AE2 cannot hold. Per-category counts are left to the caller.
      */
@@ -162,26 +152,17 @@ final class JeiRecipes {
                     options.add(s.what());
             in.merge(List.copyOf(options), Math.max(1, slot.get(0).amount()), Long::sum);
         }
-        Map<String, Double> byId = RecipeChances.of(recipe, level.registryAccess());
         Map<AEKey, Long> out = new LinkedHashMap<>();
-        Map<AEKey, Double> chances = new LinkedHashMap<>();
         for (List<GenericStack> slot : r.outputs()) {
             if (slot.isEmpty())
                 continue;   // something AE2 cannot hold comes out too: it goes elsewhere
             GenericStack s = slot.get(0);
-            Double c = byId.get(s.what().getId().toString());
-            if (out.containsKey(s.what()) && (c != null || chances.containsKey(s.what()))) {
-                tally.unholdable++;     // the same output twice, one with a probability: AE2 would merge them
-                return null;
-            }
             out.merge(s.what(), Math.max(1, s.amount()), Long::sum);
-            if (c != null)
-                chances.put(s.what(), c);
         }
         if (in.isEmpty() || out.isEmpty()) {
             tally.unholdable++;
             return null;
         }
-        return new Converted(holder, in, out, chances);
+        return new Converted(holder, in, out);
     }
 }

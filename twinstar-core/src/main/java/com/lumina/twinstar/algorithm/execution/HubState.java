@@ -5,7 +5,6 @@ import com.lumina.twinstar.port.PatternSite;
 import com.lumina.twinstar.algorithm.cache.Snapshot;
 import com.lumina.twinstar.algorithm.model.Amount;
 import com.lumina.twinstar.algorithm.model.AmountMap;
-import com.lumina.twinstar.algorithm.model.ChanceSampler;
 import com.lumina.twinstar.algorithm.model.InputKind;
 import com.lumina.twinstar.algorithm.model.Mem;
 import com.lumina.twinstar.algorithm.model.Pattern;
@@ -33,9 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.SplittableRandom;
 import java.util.function.Consumer;
-import java.util.random.RandomGenerator;
 
 /**
  * F — the executor, one per network (held by TwinStarService). Runs every job each tick, round
@@ -56,8 +53,6 @@ public final class HubState {
     private final Map<WindowKey, Window> windows = new LinkedHashMap<>();
     private int rotate;
     long nextJobId = 1;
-    /** draws of the hub's own runs for outputs that come with a probability */
-    private final RandomGenerator random = new SplittableRandom();
     /** the engine's detailed log (/twinstar debug), or null */
     private @Nullable Consumer<String> debug;
 
@@ -447,9 +442,6 @@ public final class HubState {
                 continue;
             }
             Amount want = p == null ? t.remaining : t.remaining.min(p);
-            ChanceProgress chance = job.chances.get(t.pattern);
-            if (chance != null)
-                want = want.min(chance.nextBatch(pat));     // no more than the rest needs on average
             Amount n = contractCap(job, t, want.min(supported));
             if (n.signum() <= 0)
                 continue;                  // not this pattern's turn in the loop's contract; advancing it wakes it
@@ -480,11 +472,11 @@ public final class HubState {
             }
             if (pat.where == PatternLocation.HUB_INTERNAL) {
                 consume(job, pat, n);
-                produce(job, pat, n, chance);   // later tasks may become ready within this tick
+                produce(job, pat, n);   // later tasks may become ready within this tick
             } else {
                 Amount asked = n;
                 long dispatchStart = System.nanoTime();
-                n = pat.where == PatternLocation.HUB_MACHINE ? dispatchMachines(job, t, pat, n, chance, env)
+                n = pat.where == PatternLocation.HUB_MACHINE ? dispatchMachines(job, t, pat, n, env)
                         : dispatchEven(job, t, pat, n, env, deadline);
                 // a dispatch of tens of thousands of runs can take longer than the whole tick budget: the tasks behind it
                 // would never be reached, so it goes last next tick (and is not asked again in this one)
@@ -515,8 +507,6 @@ public final class HubState {
             job.lastProgress = env.nowNanos();
             t.remaining = t.remaining.sub(n);
             release(job, n);            // one byte per run
-            if (chance != null && pat.where == PatternLocation.HUB_INTERNAL)
-                chanceCheck(job, t, chance, env.nowNanos());
             if (p != null)
                 p = p.sub(n);
             advanceContract(job, t, n);
@@ -756,40 +746,15 @@ public final class HubState {
         used = used.sub(r).clampNonNegative();
     }
 
-    /** Outputs that come with a probability are drawn: each run gives all of its amount or nothing. */
-    private void produce(Job job, Pattern pat, Amount n, @Nullable ChanceProgress chance) {
+    /** What runs the hub does itself give. */
+    private void produce(Job job, Pattern pat, Amount n) {
         for (int o = 0; o < pat.outputCount(); o++) {
-            Amount runs = pat.isChance(o) ? ChanceSampler.successes(n, pat.outputChance(o), random) : n;
-            Amount made = pat.outputAmount(o).mul(runs);
-            if (chance != null)
-                chance.gave(pat.outputItem(o), made);
+            Amount made = pat.outputAmount(o).mul(n);
             if (made.signum() <= 0)
                 continue;
             job.inventory.add(pat.outputItem(o), made);
             notifyItem(job, pat.outputItem(o));
         }
-        if (chance != null)
-            chance.ran(n);
-    }
-
-    /**
-     * After runs of a pattern run for probable outputs: stop it once it has what the plan counts on
-     * (the materials of the runs left over go back at the end), or, when every planned run is done
-     * and it is still short, mark 機率產物不足 and wait for the gap like for a machine's return. No
-     * runs are added on top of the plan.
-     */
-    private void chanceCheck(Job job, Task t, ChanceProgress chance, long now) {
-        if (chance.satisfied()) {
-            t.remaining = Amount.ZERO;
-            return;
-        }
-        if (t.remaining.signum() > 0)
-            return;
-        AmountMap gap = chance.shortfall();
-        gap.forEach((item, a) -> {
-            job.chanceShort.add(item, a);
-            expect(job, item, a, now);
-        });
     }
 
     // ───────────────────────────── dispatch ─────────────────────────────
@@ -813,7 +778,7 @@ public final class HubState {
         long want = n.saturatedLong();
         long sent = 0;
         // several runs in one push, where the place takes that: only for patterns that merely use up their inputs
-        boolean batch = canBatch(pat, job.chances.get(t.pattern));
+        boolean batch = canBatch(pat);
         for (List<PatternSite> group : groups.highestFirst()) {
             List<PatternSite> open = new ArrayList<>(group);
             while (sent < want && !open.isEmpty()) {
@@ -973,13 +938,11 @@ public final class HubState {
 
     /**
      * Only the products the pattern states count as completion; containers sent along come back too.
-     * Outputs that come with a probability are not expected run by run (a run may give none): a
-     * pattern run for them expects what it waits for as a whole ({@link #dispatchMachines}).
      */
     private void expectOutputs(Job job, Task t, Pattern pat, long runs, long now) {
         Amount r = Amount.of(runs);
         for (int o = 0; o < pat.outputCount(); o++)
-            if (!pat.isChance(o) && !pat.isDispatchDone(o))
+            if (!pat.isDispatchDone(o))
                 expect(job, pat.outputItem(o), pat.outputAmount(o).mul(r), now);
         for (int s = 0; s < pat.inputCount(); s++)
             if ((pat.inputKind(s) == InputKind.CONTAINER || pat.inputKind(s) == InputKind.CATALYST)
@@ -1076,8 +1039,6 @@ public final class HubState {
             job.lastProgress = env.nowNanos();
             job.outstanding.sub(item, got);
             job.inventory.add(item, got);
-            job.chanceShort.sub(item, got.min(job.chanceShort.get(item)));
-            chanceReturned(job, item, got);
             job.stuck.remove(item);
             if (job.outstanding.contains(item))
                 job.outstandingSince.put(item, env.nowNanos());
@@ -1551,7 +1512,7 @@ public final class HubState {
                 continue;
             Pattern pat = job.snap.pattern(e.getKey().pattern());
             for (int o = 0; o < pat.outputCount(); o++)
-                if (!pat.isChance(o) && !pat.isDispatchDone(o)) {
+                if (!pat.isDispatchDone(o)) {
                     int item = pat.outputItem(o);
                     job.outstanding.sub(item, pat.outputAmount(o).mul(e.getValue()).min(job.outstanding.get(item)));
                 }
@@ -1584,7 +1545,7 @@ public final class HubState {
             Pattern pat = job.snap.pattern(e.getKey().pattern());
             Amount r = e.getValue();
             for (int o = 0; o < pat.outputCount(); o++)
-                if (!pat.isChance(o) && !pat.isDispatchDone(o))
+                if (!pat.isDispatchDone(o))
                     expect(job, pat.outputItem(o), pat.outputAmount(o).mul(r), env.nowNanos());
             job.machineLost.sub(e.getKey().pattern(), r.min(job.machineLost.get(e.getKey().pattern())));
             m.inFlight.merge(e.getKey(), r, Amount::add);
@@ -1644,14 +1605,11 @@ public final class HubState {
                 feed(m, level, pos);
             pruneFlights(m, env);
         }
-        for (Job job : jobs)
-            for (Map.Entry<Integer, ChanceProgress> e : job.chances.entrySet())
-                chanceCheckMachine(job, e.getKey(), e.getValue(), env);
     }
 
     /**
-     * Runs no longer in this machine: those of jobs that ended, and those of patterns whose
-     * products all come with a probability (no product says a run is done) once the machine has
+     * Runs no longer in this machine: those of jobs that ended, and those of patterns none of whose
+     * products is waited for (all done on dispatch, so nothing says a run is done) once the machine has
      * none of their materials left.
      */
     private void pruneFlights(MachineState m, ExecutionEnv env) {
@@ -1664,7 +1622,7 @@ public final class HubState {
             Pattern pat = f.job().snap.pattern(f.pattern());
             boolean sure = false;
             for (int o = 0; o < pat.outputCount() && !sure; o++)
-                sure = !pat.isChance(o) && !pat.isDispatchDone(o);
+                sure = !pat.isDispatchDone(o);
             if (!sure && !(m.feed != null && m.feed.job == f.job() && m.feed.pattern == f.pattern()) && !holds(m, pat, env)
                     && !waitsForResult(m))
                 it.remove();
@@ -1857,7 +1815,7 @@ public final class HubState {
         for (Iterator<Map.Entry<Flight, Amount>> it = m.inFlight.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<Flight, Amount> e = it.next();
             Pattern pat = e.getKey().job().snap.pattern(e.getKey().pattern());
-            Amount per = pat.sureOutputAmountOf(item);
+            Amount per = pat.outputAmountOf(item);
             if (per.signum() <= 0)
                 continue;
             Amount left = e.getValue().sub(n.ceilDiv(per));
@@ -2479,16 +2437,11 @@ public final class HubState {
      * whole. A pattern run for probable outputs sends its next batch only once its machines have
      * none of its materials left. Returns the runs started.
      */
-    private Amount dispatchMachines(Job job, Task t, Pattern pat, Amount n, @Nullable ChanceProgress chance, ExecutionEnv env) {
+    private Amount dispatchMachines(Job job, Task t, Pattern pat, Amount n, ExecutionEnv env) {
         List<MachineState> all = machinesFor(pat, env);
         lastDispatchNote = "找不到機器";
         if (all.isEmpty())
             return Amount.ZERO;
-        lastDispatchNote = "上一批機率樣板還沒做完";
-        if (chance != null && chance.runsDone.signum() > 0)
-            for (MachineState m : all)
-                if (busyWith(m, job, t.pattern, env))
-                    return Amount.ZERO;     // the last batch is not all in yet
         List<MachineState> free = new ArrayList<>();
         for (MachineState m : all) {
             if (m.feed != null || m.access.getInsertMode() == IMachine.InsertMode.OUTPUT)
@@ -2507,10 +2460,6 @@ public final class HubState {
         if (free.isEmpty())
             return Amount.ZERO;
         lastDispatchNote = all.size() + " 台機器、" + free.size() + " 台空著";
-        if (chance != null && !chance.expected) {
-            chance.need.forEach((item, a) -> expect(job, item, a, env.nowNanos()));
-            chance.expected = true;
-        }
         long want = n.saturatedLong();
         long sent = 0;
         int k = free.size();
@@ -2523,7 +2472,7 @@ public final class HubState {
             // one run after another used to cost a feed each: tens of thousands of runs in one tick took longer than the tick. A pattern that
             // is only used-up materials goes in batches of 1, 2, 4... runs (each one fed whole before the next, so what the machine
             // cannot take stays small: no more than it took before); any other pattern goes one run at a time, as before
-            boolean batch = canBatch(pat, chance);
+            boolean batch = canBatch(pat);
             long size = 1, left = runs;
             while (left > 0) {
                 long take = batch ? Math.min(size, left) : 1;
@@ -2537,8 +2486,6 @@ public final class HubState {
                 }
                 sent += take;
                 left -= take;
-                if (chance != null)
-                    chance.ran(Amount.ONE);
                 World level = m.access.getMachineWorld();
                 if (level != null)
                     feed(m, level, m.access.getMachinePos());
@@ -2555,11 +2502,9 @@ public final class HubState {
 
     /**
      * Whether several runs may go into a machine as one feed: only patterns whose every material is plainly used up (no catalyst,
-     * tool or container that is kept or given back), with no chance outputs and no GUI slot to put a material into.
+     * tool or container that is kept or given back), with no GUI slot to put a material into.
      */
-    private static boolean canBatch(Pattern pat, @Nullable ChanceProgress chance) {
-        if (chance != null)
-            return false;
+    private static boolean canBatch(Pattern pat) {
         for (int s = 0; s < pat.inputCount(); s++)
             if (pat.inputRole(s) != InputRoles.NORMAL || pat.inputKind(s) != InputKind.CONSUME || pat.inputGuiSlot(s) > 0
                     || pat.inputAmount(s).isBig())
@@ -2645,41 +2590,6 @@ public final class HubState {
         if (out.isEmpty())
             out.add(a.getMachineFace());
         return out;
-    }
-
-    /** A probable output that came back: counts for the machine pattern waiting for it; enough stops it. */
-    private void chanceReturned(Job job, int item, Amount got) {
-        for (Map.Entry<Integer, ChanceProgress> e : job.chances.entrySet()) {
-            Pattern pat = job.snap.pattern(e.getKey());
-            ChanceProgress c = e.getValue();
-            if (pat.where != PatternLocation.HUB_MACHINE || !c.need.contains(item))
-                continue;
-            c.gave(item, got);
-            if (c.satisfied())
-                for (Task t : job.tasks)
-                    if (t.pattern == e.getKey())
-                        t.remaining = Amount.ZERO;   // the materials of the runs left over go back at the end
-            return;
-        }
-    }
-
-    /**
-     * A machine pattern run for probable outputs with every planned run sent and its machines
-     * done with its materials, still short: 機率產物不足. What it waits for stays expected, so late
-     * products, an insertion into the network or "pull from network" still fill it.
-     */
-    private void chanceCheckMachine(Job job, int p, ChanceProgress c, ExecutionEnv env) {
-        Pattern pat = job.snap.pattern(p);
-        if (c.marked || !c.expected || pat.where != PatternLocation.HUB_MACHINE || c.satisfied())
-            return;
-        for (Task t : job.tasks)
-            if (t.pattern == p && t.remaining.signum() > 0)
-                return;
-        for (MachineState m : machines.values())
-            if (busyWith(m, job, p, env))
-                return;
-        c.shortfall().forEach(job.chanceShort::add);
-        c.marked = true;
     }
 
     /**
