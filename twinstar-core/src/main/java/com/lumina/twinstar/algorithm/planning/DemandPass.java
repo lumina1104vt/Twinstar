@@ -100,6 +100,8 @@ public final class DemandPass {
     public final AmountMap missing = new AmountMap();
     final AmountMap returned = new AmountMap();     // seeds pulled for loops, given back at the end
     final AmountMap seedHeld = new AmountMap();
+    /** of {@link #missing}: loop seeds nobody has. The loops' orders say at the end what really lacks ({@link #orderLoops}) */
+    private final AmountMap seedShort = new AmountMap();
     /** routes chosen per item (C2 reads them) */
     public final Map<Integer, List<Split>> chosen = new HashMap<>();
     /** demand an item had when its routes were split (C2 reads it) */
@@ -773,14 +775,8 @@ public final class DemandPass {
         if (!any)
             return;
 
-        // seeds are a holding: independent of the amount, given back at the end. The loop can start
-        // at any of its patterns; the rotation the stock covers best is taken
-        // a big loop asks for the seeds of an order found with everything at hand; when there is
-        // none, the rounds of the theory layer say what to start from
-        AmountMap pick = k > Scc.EXACT_LIMIT ? scheduleSeeds(s, demand, fromStock) : null;
-        boolean scheduled = pick != null;
-        if (!scheduled)
-            pick = pickSeeds(s, fromStock);
+        // seeds are a holding, given back at the end: what an order of the loop's runs has to start from
+        AmountMap pick = seedsFor(s, demand, fromStock);
         AmountMap seeds = new AmountMap();
         AmountMap shortBy = new AmountMap();
         for (int y : pick.keys()) {
@@ -851,100 +847,200 @@ public final class DemandPass {
         for (int i = 0; i < k; i++)
             ledger.sub(s.member(i), demand[i]);
 
-        if (policyOnly && shortBy.isEmpty())
-            return;
-        if (scheduled && shortBy.isEmpty()) {
-            needsOrder = true;      // the whole plan is ordered at the end (orderPlan)
-            return;
-        }
-        CycleSolver.Check check = CycleSolver.verify(snap, s, runs, seeds, demand, dl);
-        if (check instanceof CycleSolver.Check.Contract c)
-            contracts.put(s.index, c.contract());
-        else if (check instanceof CycleSolver.Check.Impossible) {
-            shortBy.forEach(missing::add);
-            // a big loop has no search for a firing order (and no proof there is none): without
-            // one, a plan with every seed in hand may still stop halfway, so it is not complete
-            if (k > Scc.EXACT_LIMIT && shortBy.isEmpty())
-                for (int i = 0; i < k; i++)
-                    if (demand[i].signum() > 0)
-                        missing.add(s.member(i), demand[i]);
-        }
+        // no order could do with less: whether the loop as the plan has it really lacks these, orderLoops says at the end
+        shortBy.forEach((item, amount) -> {
+            missing.add(item, amount);
+            seedShort.add(item, amount);
+        });
     }
 
-    /** A big loop was planned by an order of its own, so the job as a whole has to follow one. */
-    private boolean needsOrder;
-
-    /** The key of the order of a whole job in {@link Plan#contracts} (loops use their index, from 0). */
-    public static final int JOB_ORDER = -1;
-
-    /** The seeds of a big loop for an order of its runs, taking all there is to find one; null: no order. */
-    private @Nullable AmountMap scheduleSeeds(Scc s, Amount[] demand, Amount[] fromStock) {
+    /**
+     * What has to be there for the loop's runs to have an order: the same for a loop of two items and of hundreds.
+     * Looked for with what the job can take from storage; failing that, with the members a route outside the loop
+     * makes as well; failing that too, what is borrowed is what {@link LoopShortage} cannot give back.
+     */
+    private AmountMap seedsFor(Scc s, Amount[] demand, Amount[] fromStock) {
+        int k = s.memberCount();
         Amount[] runs = CycleSolver.runs(s, demand, dl);
         if (runs == null)
-            return null;
-        int k = s.memberCount();
-        // what can really be taken: the stock (the ledger may be spoken for), the seeds already
-        // held, and the stock that was to deliver the demand
-        Amount[] atHand = new Amount[k];
-        for (int i = 0; i < k; i++) {
-            int m = s.member(i);
-            Amount stored = stock.isInfinite(m) ? available(m) : avail.get(m).clampNonNegative();
-            atHand[i] = seedHeld.get(m).add(stored).add(fromStock[i]);
-        }
+            return new AmountMap();
         int[] patterns = new int[s.patternCount()];
         for (int j = 0; j < patterns.length; j++)
             patterns[j] = s.pattern(j);
-        BackwardSchedule schedule = new BackwardSchedule(snap, patterns, s::memberIndex, k);
-        List<BackwardSchedule.Step> steps = schedule.find(runs, atHand, dl);
-        if (steps == null)
-            return null;
-        Amount[] need = schedule.needed(steps);
+        LoopSearch search = new LoopSearch(snap, patterns, s::memberIndex, k);
+        // held already, and what can really be taken: the stock (the ledger may be spoken for), what is in the
+        // ledger, and the stock that was to deliver the demand
+        Amount[] held = new Amount[k], more = new Amount[k], atHand = new Amount[k];
+        for (int i = 0; i < k; i++) {
+            int m = s.member(i);
+            Amount stored = stock.isInfinite(m) ? available(m)
+                    : avail.get(m).clampNonNegative().add(ledger.get(m).clampNonNegative());
+            held[i] = seedHeld.get(m);
+            more[i] = stored.add(fromStock[i]);
+            atHand[i] = held[i].add(more[i]);
+        }
+        List<LoopSearch.Step> steps = search.find(runs.clone(), atHand, dl);
+        if (steps == null) {
+            boolean any = false;
+            for (int i = 0; i < k; i++)
+                if (madeOutside(s, s.member(i))) {
+                    more[i] = more[i].add(Amount.of(Long.MAX_VALUE));
+                    atHand[i] = held[i].add(more[i]);
+                    any = true;
+                }
+            if (any)
+                steps = search.find(runs.clone(), atHand, dl);
+        }
+        Amount[] need;
+        if (steps != null) {
+            need = search.needed(steps);
+        } else {
+            LoopShortage.Answer a = LoopShortage.find(search, runs, held, more, dl);
+            need = new Amount[k];
+            for (int i = 0; i < k; i++)
+                need[i] = held[i].add(a.fromStock()[i]).add(a.lacking()[i]);
+        }
         AmountMap seeds = loopSeeds.computeIfAbsent(s.index, key -> new AmountMap());
         for (int i = 0; i < k; i++) {
-            Amount more = need[i].sub(seeds.get(s.member(i)));
-            if (more.signum() > 0)
-                seeds.add(s.member(i), more);
+            Amount extra = need[i].sub(seeds.get(s.member(i)));
+            if (extra.signum() > 0)
+                seeds.add(s.member(i), extra);
         }
         return seeds.copy();
     }
 
     /**
-     * The order the job follows, for a plan with a big loop in it: the loop's patterns in order are
-     * not enough, since patterns outside it would spend what it needs later. Found over every run of
-     * the plan from what the job starts with; without one the plan is not complete.
+     * Gives every loop of the plan its own order ({@link LoopSearch}), starting from what lies there once everything
+     * that feeds it has run. Patterns outside loops need none: they run when their materials are there, and whatever
+     * takes from a loop waits for it. A loop with no order is given what it lacks ({@link LoopShortage}): from the
+     * stock if that has it, else it is the plan's shortage. Without {@code list} (a trial that only asks whether the
+     * plan is complete) the order's own item stands for it.
      */
-    void orderPlan(int target, Amount amount) {
-        if (!needsOrder || policyOnly || !missing.isEmpty())
+    void orderLoops(int target, Amount amount, boolean list) {
+        contracts.clear();
+        if (policyOnly)
             return;
         int[] patterns = patternTimes.keys();
+        List<LoopGroups.Group> groups = LoopGroups.of(snap, patterns);
+        if (groups.stream().noneMatch(LoopGroups.Group::loop) && seedShort.isEmpty())
+            return;
+        // the loops are judged again here, each as the plan has it
+        seedShort.forEach(missing::sub);
+        // what the job holds: what it pulls, and what it lacks (a forced order gets that later)
+        Map<Integer, Amount> held = new HashMap<>();
+        pulled.forEach((item, a) -> held.merge(item, a, Amount::add));
+        missing.forEach((item, a) -> held.merge(item, a, Amount::add));
+        int key = -2;
+        for (LoopGroups.Group g : groups) {
+            int[] ids = new int[g.places().length];
+            for (int j = 0; j < ids.length; j++)
+                ids[j] = patterns[g.places()[j]];
+            // a step outside every loop is looked at only where a seed was thought lacking: a catalyst the loop
+            // never makes stays lacking even when the runs the plan has go round no loop
+            if ((g.loop() || touches(ids, seedShort)) && !order(g.loop() ? key-- : UNORDERED, ids, held, list)) {
+                missing.add(target, amount);
+                return;
+            }
+            for (int p : ids)
+                apply(snap.pattern(p), patternTimes.get(p), held);
+        }
+    }
+
+    /** The key of a group that gets no order: it is only checked. */
+    private static final int UNORDERED = Integer.MIN_VALUE;
+
+    private boolean touches(int[] ids, AmountMap items) {
+        for (int p : ids) {
+            Pattern pat = snap.pattern(p);
+            for (int slot = 0; slot < pat.inputCount(); slot++)
+                if (items.get(pat.inputItem(slot)).signum() > 0)
+                    return true;
+        }
+        return false;
+    }
+
+    /** The order of one loop; false when it has none and is not to be given what it lacks. */
+    private boolean order(int key, int[] ids, Map<Integer, Amount> held, boolean list) {
         Map<Integer, Integer> place = new HashMap<>();
-        Amount[] runs = new Amount[patterns.length];
-        for (int j = 0; j < patterns.length; j++) {
-            Pattern pat = snap.pattern(patterns[j]);
-            runs[j] = patternTimes.get(patterns[j]);
+        Amount[] runs = new Amount[ids.length];
+        for (int j = 0; j < ids.length; j++) {
+            Pattern pat = snap.pattern(ids[j]);
+            runs[j] = patternTimes.get(ids[j]);
             for (int slot = 0; slot < pat.inputCount(); slot++)
                 place.putIfAbsent(pat.inputItem(slot), place.size());
-            for (int o = 0; o < pat.outputCount(); o++) {
+            for (int o = 0; o < pat.outputCount(); o++)
                 place.putIfAbsent(pat.outputItem(o), place.size());
-            }
         }
-        Amount[] start = BackwardSchedule.zeros(place.size());
-        place.forEach((item, i) -> start[i] = pulled.get(item));
-        List<BackwardSchedule.Step> steps =
-                new BackwardSchedule(snap, patterns, item -> place.getOrDefault(item, -1), place.size()).find(runs, start, dl);
+        Amount[] start = LoopSearch.zeros(place.size());
+        place.forEach((item, i) -> start[i] = held.getOrDefault(item, Amount.ZERO).clampNonNegative());
+        // a slot that takes substitutes may be fed by what the plan pulls of them
+        for (int p : ids) {
+            Pattern pat = snap.pattern(p);
+            for (int slot = 0; slot < pat.inputCount(); slot++)
+                for (int a = 0; a < pat.alternativeCount(slot); a++) {
+                    int other = pat.alternative(slot, a);
+                    if (!place.containsKey(other)) {
+                        int i = place.get(pat.inputItem(slot));
+                        start[i] = start[i].add(held.getOrDefault(other, Amount.ZERO).clampNonNegative());
+                    }
+                }
+        }
+        LoopSearch search = new LoopSearch(snap, ids, item -> place.getOrDefault(item, -1), place.size());
+        List<LoopSearch.Step> steps = search.find(runs.clone(), start, dl);
         if (steps == null) {
-            missing.add(target, amount);
-            return;
+            if (!list)
+                return false;
+            steps = lend(search, runs, start, place, held);
+            if (steps == null)
+                return true;        // out of time: the list stands, without an order for it
         }
-        int[] ids = new int[steps.size()];
+        int[] order = new int[steps.size()];
         Amount[] batches = new Amount[steps.size()];
-        for (int i = 0; i < ids.length; i++) {
-            ids[i] = patterns[steps.get(i).j()];
+        for (int i = 0; i < order.length; i++) {
+            order[i] = ids[steps.get(i).j()];
             batches[i] = steps.get(i).batch();
         }
-        contracts.clear();      // one order for everything: the loops' own would fight it
-        if (ids.length > 0)
-            contracts.put(JOB_ORDER, new CycleContract(JOB_ORDER, ids, batches));
+        if (order.length > 0 && key != UNORDERED)
+            contracts.put(key, new CycleContract(key, order, batches));
+        return true;
+    }
+
+    /** Adds to the job what a loop with no order lacks, and returns the order found with it. */
+    private @Nullable List<LoopSearch.Step> lend(LoopSearch search, Amount[] runs, Amount[] start,
+                                                       Map<Integer, Integer> place, Map<Integer, Amount> held) {
+        int[] items = new int[place.size()];
+        Amount[] more = LoopSearch.zeros(place.size());
+        place.forEach((item, i) -> {
+            items[i] = item;
+            more[i] = stock.isInfinite(item) ? Amount.of(Long.MAX_VALUE) : avail.get(item).clampNonNegative();
+        });
+        LoopShortage.Answer answer = LoopShortage.find(search, runs, start, more, dl);
+        for (int i = 0; i < items.length; i++) {
+            Amount take = answer.fromStock()[i];
+            Amount got = take.signum() > 0 ? takeStock(items[i], take) : Amount.ZERO;
+            returned.add(items[i], got);        // as a seed: it comes back at the end
+            Amount lacking = answer.lacking()[i].add(take.sub(got));
+            if (lacking.signum() > 0)
+                missing.add(items[i], lacking);
+            Amount added = got.add(lacking);
+            if (added.signum() > 0)
+                held.merge(items[i], added, Amount::add);
+        }
+        return answer.steps();
+    }
+
+    /** What {@code runs} of a pattern take and give. */
+    private static void apply(Pattern pat, Amount runs, Map<Integer, Amount> held) {
+        for (int slot = 0; slot < pat.inputCount(); slot++) {
+            InputKind kind = pat.inputKind(slot);
+            if (kind == InputKind.CONSUME)
+                held.merge(pat.inputItem(slot), Amount.ZERO.sub(pat.inputAmount(slot).mul(runs)), Amount::add);
+            else if (kind == InputKind.TOOL)
+                held.merge(pat.inputItem(slot), Amount.ZERO.sub(pat.inputDurability(slot) > 0
+                        ? runs.ceilDiv(pat.inputDurability(slot)) : pat.inputAmount(slot).mul(runs)), Amount::add);
+        }
+        for (int o = 0; o < pat.outputCount(); o++)
+            held.merge(pat.outputItem(o), pat.outputAmount(o).mul(runs), Amount::add);
     }
 
     /** One pattern run on an open path through a loop: {@code runs} of {@code pattern}, {@code used} of it for {@code item}. */
@@ -1020,47 +1116,30 @@ public final class DemandPass {
         return true;
     }
 
-    /** The seed rotation with the smallest shortfall against what this plan can still take; kept once chosen. */
-    private AmountMap pickSeeds(Scc s, Amount[] fromStock) {
-        AmountMap chosenSeeds = loopSeeds.get(s.index);
-        if (chosenSeeds != null)
-            return chosenSeeds;
-        AmountMap best = null;
-        Amount bestShort = null;
-        for (int o = 0; o < s.seedOptionCount(); o++) {
-            AmountMap opt = s.seedOption(o);
-            Amount shortBy = Amount.ZERO;
-            for (int y : opt.keys()) {
-                Amount have = seedHeld.get(y).add(available(y));
-                int mi = s.memberIndex(y);
-                if (mi >= 0)
-                    have = have.add(fromStock[mi]);
-                shortBy = shortBy.add(opt.get(y).sub(have).clampNonNegative());
-            }
-            if (bestShort == null || shortBy.compareTo(bestShort) < 0) {
-                best = opt;
-                bestShort = shortBy;
-            }
-        }
-        loopSeeds.put(s.index, best);
-        return best;
-    }
-
     /**
      * A loop cannot start itself: a seed the stock does not have is made by a route outside the
      * loop (a pattern that takes no loop member), and what comes out is held as the seed. Returns
      * the amount planned (0 when there is no such route; then it stays a shortage).
      */
     private Amount craftSeed(Scc s, int y, Amount d) {
-        BitSet forbid = ctx[y] == null ? new BitSet() : (BitSet) ctx[y].clone();
-        for (int i = 0; i < s.memberCount(); i++)
-            forbid.set(s.member(i));
+        BitSet forbid = outsideOf(s, y);
         int[] outside = routes(y, forbid);
         if (outside.length == 0)
             return Amount.ZERO;
         Split sp = whole(outside[0], y, d);
         fire(sp.pattern(), sp.runs(), y, d, forbid);
         return d;
+    }
+
+    private BitSet outsideOf(Scc s, int y) {
+        BitSet forbid = ctx[y] == null ? new BitSet() : (BitSet) ctx[y].clone();
+        for (int i = 0; i < s.memberCount(); i++)
+            forbid.set(s.member(i));
+        return forbid;
+    }
+
+    private boolean madeOutside(Scc s, int y) {
+        return routes(y, outsideOf(s, y)).length > 0;
     }
 
     // ───────────────────────────── result ─────────────────────────────

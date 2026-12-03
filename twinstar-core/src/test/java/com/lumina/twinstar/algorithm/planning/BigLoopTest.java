@@ -17,12 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A loop of more than {@link Scc#EXACT_LIMIT} items is iterated in integers, not solved in fractions
+ * A loop of more than a hundred items: counted and ordered the same way as a small one
  * (a modpack with a loop of 560 items never finished building).
  */
 @Timeout(60)
 class BigLoopTest {
-    static final int SIZE = Scc.EXACT_LIMIT + 40;
+    static final int SIZE = 80 + 40;
     /** items 1 … SIZE form the ring; this one is the ore the ring takes in */
     static final int ORE = SIZE + 1;
 
@@ -56,13 +56,13 @@ class BigLoopTest {
     }
 
     @Test
-    void theJobGetsAnOrderThatNeverLacksAnything() {
+    void theLoopGetsAnOrderThatNeverLacksAnything() {
         TestGraphs g = ring().stock(ORE, 1_000_000).stock(SIZE, 1);
         Snapshot s = g.flush();
         Plan p = Planner.plan(s, g.stockSnapshot(), SIZE / 2, Amount.of(100), new Overlay(), Deadline.NONE);
         assertTrue(p.isComplete(), p.toString());
-        CycleContract order = p.contracts.get(DemandPass.JOB_ORDER);
-        assertTrue(order != null, "no order for the job");
+        CycleContract order = p.contracts.size() == 1 ? p.contracts.values().iterator().next() : null;
+        assertTrue(order != null, "no order for the loop");
         java.util.Map<Integer, BigInteger> held = new java.util.HashMap<>();
         p.pulled.forEach((item, a) -> held.put(item, a.bigValue()));
         java.util.Map<Integer, BigInteger> ran = new java.util.HashMap<>();
@@ -87,7 +87,7 @@ class BigLoopTest {
         // template (given back) + ore → one more of it: the run needs one in hand already
         g.pattern(b -> b.input(template, Amount.ONE, com.lumina.twinstar.algorithm.model.InputKind.CONTAINER, 0, new int[0]).input(2, 1).output(template, 1));
         Snapshot s = g.stock(2, 10).flush();
-        BackwardSchedule order = new BackwardSchedule(s, new int[]{0}, item -> item == template ? 0 : -1, 1);
+        LoopSearch order = new LoopSearch(s, new int[]{0}, item -> item == template ? 0 : -1, 1);
         Amount[] runs = {Amount.of(5)};
         assertTrue(order.find(runs, new Amount[]{Amount.ZERO}, Deadline.NONE) == null, "ordered without a template");
         var steps = order.find(runs, new Amount[]{Amount.ONE}, Deadline.NONE);

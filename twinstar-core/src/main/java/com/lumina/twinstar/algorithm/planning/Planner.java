@@ -25,6 +25,12 @@ public final class Planner {
      * and a second pass, keeping whichever is better.
      */
     public static Plan plan(Snapshot snap, StockSnapshot stock, int target, Amount amount, Overlay overlay, Deadline dl) {
+        return plan(snap, stock, target, amount, overlay, dl, true);
+    }
+
+    /** {@code list}: name what a loop without an order lacks; trials only ask whether the plan is complete. */
+    private static Plan plan(Snapshot snap, StockSnapshot stock, int target, Amount amount, Overlay overlay, Deadline dl,
+                             boolean list) {
         DemandPass first = DemandPass.start(snap, stock, overlay, dl, Map.of());
         first.pushOrder(target, amount);
         first.run();
@@ -39,7 +45,7 @@ public final class Planner {
                     result = second;
             }
         }
-        result.orderPlan(target, amount);
+        result.orderLoops(target, amount, list);
         return result.toPlan(target, amount);
     }
 
@@ -56,7 +62,9 @@ public final class Planner {
     public static OrderResult order(Snapshot snap, StockSnapshot stock, int target, Amount amount, OrderMode mode,
                                     Amount freeCapacity, Overlay overlay, Deadline dl) {
         try {
-            Plan r = plan(snap, stock, target, amount, overlay, dl);
+            // looking for the most that can be made takes the time a shortage list would
+            boolean best = mode == OrderMode.BEST_EFFORT;
+            Plan r = plan(snap, stock, target, amount, overlay, dl, !best);
             if (mode == OrderMode.BEST_EFFORT && !r.isComplete() && !dl.softPassed()) {
                 // binary search the largest makeable amount; stops at the best so far when time is up
                 Amount lo = Amount.ZERO;
@@ -64,7 +72,7 @@ public final class Planner {
                 Plan loPlan = null;
                 while (hi.sub(lo).compareTo(Amount.ONE) > 0 && !dl.softPassed()) {
                     Amount mid = lo.add(hi).half();
-                    Plan p = plan(snap, stock, target, mid, overlay, dl);
+                    Plan p = plan(snap, stock, target, mid, overlay, dl, false);
                     if (p.isComplete()) {
                         lo = mid;
                         loPlan = p;
@@ -74,6 +82,8 @@ public final class Planner {
                 if (loPlan != null)
                     r = loPlan;
             }
+            if (best && !r.isComplete())
+                r = plan(snap, stock, target, amount, overlay, dl);    // nothing can be made: say what lacks
             // capacity (AE2's bytes: amounts asked for, runs, nodes) is shared by all running jobs
             if (r.usage.compareTo(freeCapacity) > 0) {
                 Amount m = r.amount.mul(freeCapacity).div(r.usage.max(Amount.ONE));
