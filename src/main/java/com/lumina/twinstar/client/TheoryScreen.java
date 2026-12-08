@@ -3,14 +3,14 @@ package com.lumina.twinstar.client;
 import appeng.api.stacks.AEKey;
 import com.lumina.twinstar.client.hover.KeyHit;
 import com.lumina.twinstar.client.hover.KeyHover;
-import com.lumina.twinstar.client.ui.PixelIcon;
 import com.lumina.twinstar.client.ui.TheoryGraphView;
 import com.lumina.twinstar.theory.TheoryCache;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import com.lumina.twinstar.client.ui.PixelIcon;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
@@ -28,6 +28,7 @@ public class TheoryScreen extends Screen implements KeyHover {
     private final Supplier<Screen> back;
     private final EditBox search;
     private final TheoryGraphView view;
+    private final @Nullable TerminalTabs tabs;
     private int ticks;
 
     /**
@@ -35,8 +36,13 @@ public class TheoryScreen extends Screen implements KeyHover {
      * @param back  the screen to go back to (a new one for LDLib2 screens, which drop their UI when left)
      */
     public TheoryScreen(@Nullable AEKey start, Supplier<Screen> back) {
+        this(start, back, null);
+    }
+
+    TheoryScreen(@Nullable AEKey start, Supplier<Screen> back, @Nullable TerminalTabs tabs) {
         super(Component.translatable("gui.twinstar.theory.title"));
         this.back = back;
+        this.tabs = tabs;
         TheoryCache.clear();
         TheoryCache.askStatus();
         this.search = new EditBox(Minecraft.getInstance().font, 0, 0, 160, 12, Component.translatable("gui.twinstar.theory.search"));
@@ -50,7 +56,7 @@ public class TheoryScreen extends Screen implements KeyHover {
         Minecraft.getInstance().setScreen(new TheoryScreen(start, back));
     }
 
-    /** A 16×16 button for other screens' toolbars that opens the viewer. */
+    /** A 16x16 button for other screens' toolbars that opens this one. */
     public static Button button(int x, int y, Runnable onPress) {
         Button b = new Button(x, y, 16, 16, Component.translatable("gui.twinstar.theory.open"), btn -> onPress.run(),
                 supplier -> supplier.get()) {
@@ -71,12 +77,17 @@ public class TheoryScreen extends Screen implements KeyHover {
 
     @Override
     public @Nullable KeyHit keyAt(double mouseX, double mouseY) {
-        return view.keyAt(mouseX, mouseY);
+        return view.keyAt(mouseX, mouseY - top());
     }
 
     @Override
     protected void init() {
-        view.resize(width, height);     // the search box is drawn and fed by hand: the graph takes the mouse first
+        view.resize(width, height - top());     // the search box is drawn and fed by hand: the graph takes the mouse first
+    }
+
+    /** The tab strip's height; none when opened from an order screen. */
+    private int top() {
+        return tabs == null ? 0 : TerminalTabs.HEIGHT;
     }
 
     @Override
@@ -88,8 +99,18 @@ public class TheoryScreen extends Screen implements KeyHover {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        view.render(graphics, mouseX, mouseY);
-        search.render(graphics, mouseX, mouseY, partialTick);
+        int top = top();
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, top, 0);
+        view.render(graphics, mouseX, mouseY - top);
+        search.render(graphics, mouseX, mouseY - top, partialTick);
+        graphics.pose().popPose();
+        if (tabs != null) {
+            // over the view, which may reach up into the strip with a tooltip's frame only
+            graphics.fill(0, 0, width, TerminalTabs.HEIGHT, NetworkPanelScreen.PANEL);
+            graphics.fill(0, TerminalTabs.HEIGHT - 1, width, TerminalTabs.HEIGHT, NetworkPanelScreen.LINE);
+            TerminalTabs.draw(graphics, font, mouseX, mouseY, TerminalTabs.Tab.THEORY, width);
+        }
     }
 
     @Override
@@ -99,8 +120,14 @@ public class TheoryScreen extends Screen implements KeyHover {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        view.blurSearch(mouseX, mouseY);
-        return view.mouseClicked(mouseX, mouseY, button);
+        if (tabs != null && mouseY < TerminalTabs.HEIGHT) {
+            var tab = TerminalTabs.at(font, mouseX, mouseY, width);
+            if (button == 0 && tab != null && tab != TerminalTabs.Tab.THEORY)
+                tabs.open(tab);
+            return true;
+        }
+        view.blurSearch(mouseX, mouseY - top());
+        return view.mouseClicked(mouseX, mouseY - top(), button);
     }
 
     @Override
@@ -110,12 +137,12 @@ public class TheoryScreen extends Screen implements KeyHover {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        return view.mouseReleased(mouseX, mouseY, button);
+        return view.mouseReleased(mouseX, mouseY - top(), button);
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-        return view.mouseScrolled(mouseX, mouseY, delta);
+        return view.mouseScrolled(mouseX, mouseY - top(), delta);
     }
 
     @Override

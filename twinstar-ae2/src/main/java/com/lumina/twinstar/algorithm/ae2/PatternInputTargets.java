@@ -32,9 +32,11 @@ public record PatternInputTargets(List<Entry> entries) {
     public static final int FRONT_BLOCK = InputTargets.FRONT_BLOCK;
     /** dropped as an item in front of its opening */
     public static final int FRONT_DROP = InputTargets.FRONT_DROP;
+    /** a right-click on the machine's block with the material in hand */
+    public static final int RIGHT_CLICK = InputTargets.RIGHT_CLICK;
     public static final int KINDS = InputTargets.KINDS;
     /** The order a screen offers them in. */
-    public static final int[] ORDER = {DEFAULT, MACHINE, SUB, FRONT_BLOCK, FRONT_DROP};
+    public static final int[] ORDER = {DEFAULT, MACHINE, SUB, FRONT_BLOCK, FRONT_DROP, RIGHT_CLICK};
     public static final int MAX_DISTANCE = InputTargets.MAX_DISTANCE;
 
     public record Entry(AEKey key, int target) {

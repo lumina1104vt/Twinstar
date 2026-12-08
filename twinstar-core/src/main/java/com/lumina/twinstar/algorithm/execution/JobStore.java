@@ -363,6 +363,17 @@ public final class JobStore {
                 loopSeeds.add(s);
             });
             t.put("loopSeeds", loopSeeds);
+            // what is still to stand in, not what the plan began with
+            DataList standIns = new DataList();
+            job.standIns().left.forEach((item, subs) -> {
+                if (subs.isEmpty())
+                    return;
+                Data s = new Data();
+                s.putInt("k", key(item));
+                s.put("subs", amounts(subs, this::key));
+                standIns.add(s);
+            });
+            t.put("standIns", standIns);
             DataList recycles = new DataList();
             for (Plan.Recycle r : plan.recycles) {
                 Data s = new Data();
@@ -653,6 +664,9 @@ public final class JobStore {
             for (Data s : t.getList("loopSeeds")) {
                 loopSeeds.put(s.getInt("scc"), amounts(s.getList("seeds"), this::item));
             }
+            Map<Integer, AmountMap> standIns = new HashMap<>();
+            for (Data s : t.getList("standIns"))
+                standIns.put(item(s.getInt("k")), amounts(s.getList("subs"), this::item));
             List<Plan.Recycle> recycles = new ArrayList<>();
             for (Data s : t.getList("recycles")) {
                 int[] pats = s.getIntArray("patterns");
@@ -666,7 +680,7 @@ public final class JobStore {
                     amounts(t.getList("pulled"), this::item),
                     amounts(t.getList("drawLater"), this::item),
                     amounts(t.getList("leftover"), this::item),
-                    amount(t.getString("usage")), contracts, loopSeeds, recycles);
+                    amount(t.getString("usage")), contracts, loopSeeds, recycles, standIns);
         }
     }
 

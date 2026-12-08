@@ -17,7 +17,7 @@ public final class UiKit {
     public static final int EDGE = 0xFF4E4474, HOVER_EDGE = 0xFFA082F0;
 
     public static final ResourceLocation INSET = tex("inset"), INSET_MISSING = tex("inset_missing"), INSET_TRACK = tex("inset_track");
-    public static final ResourceLocation ORDER_PANEL = tex("order_ui"), PLAN_PANEL = tex("plan_ui");
+    public static final ResourceLocation ORDER_PANEL = tex("order_ui"), PLAN_PANEL = tex("plan_ui_large");
 
     private UiKit() {
     }
@@ -54,7 +54,8 @@ public final class UiKit {
     public static void small(GuiGraphics g, Component text, int x, int y, int color, int maxWidth) {
         Font font = Minecraft.getInstance().font;
         float scale = 7f / 9f;
-        g.enableScissor(x, y - 1, x + maxWidth, y + 9);
+        int shift = (int) g.pose().last().pose().m31();
+        g.enableScissor(x, y - 1 + shift, x + maxWidth, y + 9 + shift);
         g.pose().pushPose();
         g.pose().translate(x, y, 0);
         g.pose().scale(scale, scale, 1f);

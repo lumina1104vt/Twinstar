@@ -28,6 +28,7 @@ public final class PlanTree {
     }
 
     public static PlanView build(PlanWrapper pw, long planNanos, @Nullable BigInteger freeCapacity, @Nullable BigInteger parallel) {
+        long begun = System.nanoTime();
         Plan plan = pw.plan();
         Snapshot snap = pw.snapshot();
         ItemIndex index = pw.index();
@@ -59,11 +60,17 @@ public final class PlanTree {
         });
 
         AEKey target = index.keyOf(plan.target);
-        return new PlanView(target, text(plan.amount.bigValue()), plan.patternTimes.size(), planNanos,
+        long[] stages = new long[6];
+        System.arraycopy(pw.stages, 0, stages, 0, 4);
+        // what is left of the server's time is waiting for the next tick to notice the result
+        stages[4] = Math.max(0, planNanos - stages[0] - stages[1] - stages[2] - stages[3]);
+        PlanView view = new PlanView(target, text(plan.amount.bigValue()), plan.patternTimes.size(), planNanos,
                 text(plan.usage.bigValue()), freeCapacity == null ? PlanView.UNLIMITED : text(freeCapacity),
                 parallel == null ? PlanView.UNLIMITED : text(parallel), plan.isComplete(),
                 freeCapacity == null || plan.usage.bigValue().compareTo(freeCapacity) <= 0, rows, truncated[0], missing,
-                PlanGraphBuilder.build(pw));
+                PlanGraphBuilder.build(pw), stages);
+        stages[5] = System.nanoTime() - begun;
+        return view;
     }
 
     private static void node(Plan plan, Snapshot snap, ItemIndex index, Map<Integer, List<Integer>> producedBy, int x,

@@ -20,6 +20,8 @@ import java.util.Map;
  * here, the real plan keeps the exact values. Build on the main thread.
  */
 public final class PlanWrapper implements ICraftingPlan {
+    /** nanoseconds spent reading stock, waiting for the engine thread, updating the theory layer and planning */
+    public final long[] stages = new long[4];
     private final Plan plan;
     private final Snapshot snapshot;
     private final ItemIndex index;
@@ -54,6 +56,19 @@ public final class PlanWrapper implements ICraftingPlan {
     private static long saturatedAdd(long a, long b) {
         long r = a + b;
         return ((a ^ r) & (b ^ r)) < 0 ? Long.MAX_VALUE : r;
+    }
+
+    /**
+     * For orders that keep a stock: what to calculate instead of {@code plan}, asked for {@code need}, so that the stock really
+     * grows by that much. Its own amount means submit it as it is (also when materials already cut it short); 0 means do not.
+     */
+    public static long amountToKeep(ICraftingPlan plan, long need) {
+        long asked = plan.finalOutput().amount();
+        if (!(plan instanceof PlanWrapper wrapper) || plan.simulation() || asked != need)
+            return asked;
+        int target = wrapper.plan.target;
+        long consumed = wrapper.plan.pulled.get(target).saturatedLong() - wrapper.plan.leftover.get(target).saturatedLong();
+        return Plan.amountForNetGain(need, consumed);
     }
 
     public Plan plan() {

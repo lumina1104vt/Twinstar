@@ -20,8 +20,10 @@ public record PlanViewPacket(int containerId, PlanView view) {
         NetworkEvent.Context ctx = context.get();
         ctx.enqueueWork(() -> {
             var player = com.lumina.twinstar.client.ClientHooks.player();
-            if (player != null && player.containerMenu instanceof PlanMenu menu && menu.containerId == packet.containerId)
+            if (player != null && player.containerMenu instanceof PlanMenu menu && menu.containerId == packet.containerId) {
+                PlanClock.arrived(packet.view);
                 menu.setView(packet.view);
+            }
         });
         ctx.setPacketHandled(true);
     }

@@ -54,5 +54,17 @@ public final class TwinNet {
                 com.lumina.twinstar.usage.UsagePackets.Request::read, com.lumina.twinstar.usage.UsagePackets.Request::handle, toServer);
         CHANNEL.registerMessage(id++, com.lumina.twinstar.usage.UsagePackets.Reply.class, com.lumina.twinstar.usage.UsagePackets.Reply::write,
                 com.lumina.twinstar.usage.UsagePackets.Reply::read, com.lumina.twinstar.usage.UsagePackets.Reply::handle, toClient);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.usage.FinderPackets.Request.class, com.lumina.twinstar.usage.FinderPackets.Request::write,
+                com.lumina.twinstar.usage.FinderPackets.Request::read, com.lumina.twinstar.usage.FinderPackets.Request::handle, toServer);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.usage.FinderPackets.Reply.class, com.lumina.twinstar.usage.FinderPackets.Reply::write,
+                com.lumina.twinstar.usage.FinderPackets.Reply::read, com.lumina.twinstar.usage.FinderPackets.Reply::handle, toClient);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.requests.RequestPackets.Edit.class, com.lumina.twinstar.requests.RequestPackets.Edit::write,
+                com.lumina.twinstar.requests.RequestPackets.Edit::read, com.lumina.twinstar.requests.RequestPackets.Edit::handle, toServer);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.requests.RequestPackets.Reply.class, com.lumina.twinstar.requests.RequestPackets.Reply::write,
+                com.lumina.twinstar.requests.RequestPackets.Reply::read, com.lumina.twinstar.requests.RequestPackets.Reply::handle, toClient);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.usage.PatternSitePackets.Request.class, com.lumina.twinstar.usage.PatternSitePackets.Request::write,
+                com.lumina.twinstar.usage.PatternSitePackets.Request::read, com.lumina.twinstar.usage.PatternSitePackets.Request::handle, toServer);
+        CHANNEL.registerMessage(id++, com.lumina.twinstar.usage.PatternSitePackets.Reply.class, com.lumina.twinstar.usage.PatternSitePackets.Reply::write,
+                com.lumina.twinstar.usage.PatternSitePackets.Reply::read, com.lumina.twinstar.usage.PatternSitePackets.Reply::handle, toClient);
     }
 }

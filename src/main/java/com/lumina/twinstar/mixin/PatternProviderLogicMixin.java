@@ -18,10 +18,15 @@ import java.util.List;
 
 /** The monitor's view of a pattern provider: when it pushes a run's materials, that is what the provider sent. */
 @Mixin(value = PatternProviderLogic.class, remap = false)
-public abstract class PatternProviderLogicMixin {
+public abstract class PatternProviderLogicMixin implements com.lumina.twinstar.usage.ProviderBlock {
     @Shadow
     @Final
     private PatternProviderLogicHost host;
+
+    @Override
+    public net.minecraft.world.level.block.entity.BlockEntity twinstar$block() {
+        return host.getBlockEntity();
+    }
 
     @WrapMethod(method = "pushPattern")
     private boolean twinstar$pushed(IPatternDetails pattern, KeyCounter[] inputHolder, Operation<Boolean> original) {

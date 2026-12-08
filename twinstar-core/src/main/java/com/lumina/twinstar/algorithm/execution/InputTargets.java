@@ -15,7 +15,9 @@ public final class InputTargets {
     public static final int FRONT_BLOCK = 2;
     /** dropped as an item in front of its opening */
     public static final int FRONT_DROP = 3;
-    public static final int KINDS = 5;
+    /** a right-click on the machine's block with the material in hand, whatever the machine takes in its inventory */
+    public static final int RIGHT_CLICK = 5;
+    public static final int KINDS = 6;
     public static final int MAX_DISTANCE = 8;
 
     private InputTargets() {

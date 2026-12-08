@@ -96,6 +96,22 @@ public final class Ae2Adapters {
             return com.lumina.twinstar.api.PushBatchers.maxRuns(provider, (IPatternDetails) pattern, wanted);
         }
 
+        /**
+         * What the monitor is told when the engine's own push is taken: AE2's pattern providers are hooked where they take it
+         * ({@code PatternProviderLogicMixin}), a block of another mod (GregTech's pattern buffers, GTL Modular's assemblies) is not,
+         * so it is told here, to the place {@link com.lumina.twinstar.usage.HostPlaces} finds for it.
+         */
+        private void sent(KeyCounter[] counters, boolean taken) {
+            if (!taken || provider instanceof appeng.helpers.patternprovider.PatternProviderLogic)
+                return;
+            var place = com.lumina.twinstar.usage.HostPlaces.placeOf(provider);
+            for (KeyCounter counter : counters)
+                if (counter != null)
+                    for (var e : counter)
+                        com.lumina.twinstar.usage.TransferSites.sentFrom(place, null, e.getKey(), e.getLongValue(),
+                                com.lumina.twinstar.monitor.Transfers.PROVIDER);
+        }
+
         public boolean push(Object pattern, List<Map<Key, Long>> inputs) {
             KeyCounter[] counters = new KeyCounter[inputs.size()];
             for (int i = 0; i < counters.length; i++) {
@@ -107,8 +123,21 @@ public final class Ae2Adapters {
                     counter.add(ae(e.getKey()), e.getValue());
                 counters[i] = counter;
             }
-            return provider.pushPattern((IPatternDetails) pattern, counters);
+            KeyCounter[] before = copyOf(counters);
+            boolean taken = provider.pushPattern((IPatternDetails) pattern, counters);
+            sent(before, taken);
+            return taken;
         }
+    }
+
+    private static KeyCounter[] copyOf(KeyCounter[] counters) {
+        KeyCounter[] copy = new KeyCounter[counters.length];
+        for (int i = 0; i < counters.length; i++)
+            if (counters[i] != null) {
+                copy[i] = new KeyCounter();
+                copy[i].addAll(counters[i]);
+            }
+        return copy;
     }
 
     // ---- Key <-> AE2 key ----

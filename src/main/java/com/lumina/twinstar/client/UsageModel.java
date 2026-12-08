@@ -122,7 +122,7 @@ public final class UsageModel {
 
     /** "384/min", the amount in the key own short form. */
     public static String rateText(AEKey key, long total, long spanTicks) {
-        return Component.translatable("gui.twinstar.usage.per_min", key.formatAmount(UsageOrder.perMinute(total, spanTicks), AmountFormat.SLOT))
+        return Component.translatable("gui.twinstar.usage.per_min", key.formatAmount(Math.max(0, UsageOrder.perMinute(total, spanTicks)), AmountFormat.SLOT))
                 .getString();
     }
 }

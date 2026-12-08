@@ -183,6 +183,7 @@ public class PlanMenu extends AEBaseMenu implements ISubMenu {
      */
     public void startForced() {
         if (!isServerSide()) {
+            PlanClock.pressed();
             sendClientAction(FORCE);
             return;
         }
@@ -200,6 +201,7 @@ public class PlanMenu extends AEBaseMenu implements ISubMenu {
     public void replan() {
         if (!isServerSide()) {
             view = null;
+            PlanClock.pressed();
             sendClientAction(REPLAN);
             return;
         }
@@ -230,6 +232,7 @@ public class PlanMenu extends AEBaseMenu implements ISubMenu {
         }
         if (!isServerSide()) {
             view = null;
+            PlanClock.pressed();
             sendClientAction(MARK, request);
             return;
         }
