@@ -109,9 +109,12 @@ public final class DemandPass {
     final Map<Integer, CycleContract> contracts = new HashMap<>();
     /** the seed rotation chosen per loop (kept when the loop is reopened) */
     final Map<Integer, AmountMap> loopSeeds = new HashMap<>();
+    /** slot's own item → substitute taken from storage in its place → how much */
+    private final Map<Integer, AmountMap> standIns = new HashMap<>();
     private final PriorityQueue<Integer> queue;
     private final BitSet inQueue = new BitSet();
     private final Map<Long, Boolean> closureMemo = new HashMap<>();
+    private final Map<Long, Boolean> boostMemo = new HashMap<>();
     /** The ordered item: the order itself is always crafted, never taken from storage (as in AE2). */
     private int rootItem = -1;
     private Amount rootLeft = Amount.ZERO;
@@ -407,7 +410,10 @@ public final class DemandPass {
             Amount want = allowed.sub(taken);
             if (want.signum() <= 0)
                 break;
-            taken = taken.add(takeStock(alt, want));
+            Amount got = takeStock(alt, want);
+            if (alt != x && got.signum() > 0)
+                standIns.computeIfAbsent(x, k -> new AmountMap()).add(alt, got);
+            taken = taken.add(got);
         }
         substNeed.sub(x, taken);
         return taken;
@@ -559,6 +565,69 @@ public final class DemandPass {
     }
 
     private int[] routes(int x, @Nullable BitSet forbid) {
+        return boostFirst(orderedRoutes(x, forbid));
+    }
+
+    /**
+     * A pattern that is another one plus extra materials (the same machine, the same products, every material of the other in the
+     * same amount, and more) is that one with a boost: an electric blast furnace recipe with a gas added runs faster for the same
+     * products. The planner cannot see speed, only cost, so the plainer one would always win; here the boosted one goes first
+     * while the network has all of its extras, and the plainer one stays behind it for when they run out.
+     */
+    private int[] boostFirst(int[] routes) {
+        if (routes.length < 2)
+            return routes;
+        List<Integer> order = new ArrayList<>();
+        for (int q : routes)
+            order.add(q);
+        for (int b : routes)
+            for (int a : routes) {
+                if (a == b || !boosts(b, a) || !extrasHeld(b, a))
+                    continue;
+                int at = order.indexOf(a), bt = order.indexOf(b);
+                if (bt > at) {
+                    order.remove(bt);
+                    order.add(at, b);
+                }
+            }
+        return order.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** Is {@code b} the pattern {@code a} with extra materials? (memoised: it depends on the two patterns only) */
+    private boolean boosts(int b, int a) {
+        long key = ((long) b << 32) | (a & 0xFFFFFFFFL);
+        Boolean memo = boostMemo.get(key);
+        if (memo != null)
+            return memo;
+        Pattern pb = snap.pattern(b), pa = snap.pattern(a);
+        boolean yes = pb.machine == pa.machine && pb.inputCount() > pa.inputCount() && pb.outputCount() == pa.outputCount();
+        for (int o = 0; yes && o < pa.outputCount(); o++)
+            yes = pa.outputItem(o) == pb.outputItem(o) && pa.outputAmount(o).compareTo(pb.outputAmount(o)) == 0;
+        for (int s = 0; yes && s < pa.inputCount(); s++) {
+            boolean found = false;
+            for (int t = 0; t < pb.inputCount() && !found; t++)
+                found = pb.inputItem(t) == pa.inputItem(s) && pb.inputKind(t) == pa.inputKind(s)
+                        && pb.inputAmount(t).compareTo(pa.inputAmount(s)) == 0;
+            yes = found;
+        }
+        boostMemo.put(key, yes);
+        return yes;
+    }
+
+    /** Does the network still have every material {@code b} has beyond {@code a}? */
+    private boolean extrasHeld(int b, int a) {
+        Pattern pb = snap.pattern(b), pa = snap.pattern(a);
+        for (int t = 0; t < pb.inputCount(); t++) {
+            boolean shared = false;
+            for (int s = 0; s < pa.inputCount() && !shared; s++)
+                shared = pa.inputItem(s) == pb.inputItem(t);
+            if (!shared && available(pb.inputItem(t)).signum() <= 0)
+                return false;
+        }
+        return true;
+    }
+
+    private int[] orderedRoutes(int x, @Nullable BitSet forbid) {
         int[] base = usableProducers(x);
         if (base.length == 0)
             return base;
@@ -1166,7 +1235,7 @@ public final class DemandPass {
             usage = usage.add(e.getValue());
         usage = usage.add(Amount.of(8L * nodes));
         return new Plan(snap.version(), target, amount, patternTimes.copy(), pulled.copy(), drawLater.copy(), missing.copy(),
-                leftover, usage, contracts, loopSeeds, recycles());
+                leftover, usage, contracts, loopSeeds, recycles(), standIns);
     }
 
     /**

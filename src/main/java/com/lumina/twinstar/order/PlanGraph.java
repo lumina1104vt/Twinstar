@@ -114,6 +114,114 @@ public record PlanGraph(List<Item> items, List<Recipe> recipes, List<Loop> loops
         return new PlanGraph(keptItems, keptRecipes, List.of(keptLoops), truncated);
     }
 
+    /** Does an item have a recipe that makes it in the plan (as a main product)? */
+    public boolean isMade(int item) {
+        for (Recipe r : recipes)
+            for (Flow f : r.outputs())
+                if (f.item() == item && f.kind() == 0)
+                    return true;
+        return false;
+    }
+
+    /**
+     * The items on the way from something missing up to the target (and the missing items themselves): opened at first, so a plan
+     * with a shortage shows where it comes from without being unfolded by hand.
+     */
+    public java.util.Set<AEKey> missingPath() {
+        java.util.Set<AEKey> path = new java.util.HashSet<>();
+        boolean[] seen = new boolean[items.size()];
+        Deque<Integer> todo = new ArrayDeque<>();
+        for (int i = 0; i < seen.length; i++)
+            if (!items.get(i).missing().isEmpty()) {
+                seen[i] = true;
+                todo.add(i);
+            }
+        while (!todo.isEmpty()) {
+            int x = todo.pop();
+            path.add(items.get(x).key());
+            for (Recipe r : recipes) {
+                boolean uses = false;
+                for (Flow f : r.inputs())
+                    uses |= f.item() == x;
+                if (!uses)
+                    continue;
+                for (Flow f : r.outputs())
+                    if (f.kind() == 0 && !seen[f.item()]) {
+                        seen[f.item()] = true;
+                        todo.add(f.item());
+                    }
+            }
+        }
+        return path;
+    }
+
+    /**
+     * The plan folded: the target (item 0) with the recipes that make it, and below it only what is opened. An item shows its
+     * recipes (and what they take) when it is in {@code opened}; the items they take or make are shown folded.
+     */
+    public PlanGraph folded(java.util.Set<AEKey> opened) {
+        int n = items.size(), m = recipes.size();
+        if (n == 0)
+            return this;
+        List<List<Integer>> madeBy = new ArrayList<>();
+        for (int i = 0; i < n; i++)
+            madeBy.add(new ArrayList<>());
+        for (int r = 0; r < m; r++)
+            for (Flow f : recipes.get(r).outputs())
+                if (f.kind() == 0)
+                    madeBy.get(f.item()).add(r);
+        boolean[] keepItem = new boolean[n], keepRecipe = new boolean[m];
+        Deque<Integer> todo = new ArrayDeque<>();
+        keepItem[0] = true;
+        todo.add(0);
+        while (!todo.isEmpty()) {
+            int x = todo.pop();
+            if (x != 0 && !opened.contains(items.get(x).key()))
+                continue;
+            for (int r : madeBy.get(x)) {
+                if (keepRecipe[r])
+                    continue;
+                keepRecipe[r] = true;
+                for (List<Flow> side : List.of(recipes.get(r).inputs(), recipes.get(r).outputs()))
+                    for (Flow f : side)
+                        if (!keepItem[f.item()]) {
+                            keepItem[f.item()] = true;
+                            todo.add(f.item());
+                        }
+            }
+        }
+        int[] item = new int[n], loop = new int[loops.size()];
+        Arrays.fill(item, -1);
+        Arrays.fill(loop, -1);
+        int next = 0, nextLoop = 0;
+        for (int i = 0; i < n; i++)
+            if (keepItem[i]) {
+                item[i] = next++;
+                int l = items.get(i).loop();
+                if (l >= 0 && loop[l] < 0)
+                    loop[l] = nextLoop++;
+            }
+        List<Item> keptItems = new ArrayList<>(next);
+        for (int i = 0; i < n; i++)
+            if (keepItem[i]) {
+                Item it = items.get(i);
+                keptItems.add(new Item(it.key(), it.used(), it.made(), it.stock(), it.infinite(), it.missing(),
+                        it.leftover(), it.loop() < 0 ? -1 : loop[it.loop()]));
+            }
+        List<Recipe> keptRecipes = new ArrayList<>();
+        for (int r = 0; r < m; r++)
+            if (keepRecipe[r]) {
+                Recipe rc = recipes.get(r);
+                keptRecipes.add(new Recipe(rc.runs(), rc.machine(), rc.machineMissing(), rc.loop() < 0 ? -1 : loop[rc.loop()],
+                        kept(rc.inputs(), item), kept(rc.outputs(), item)));
+            }
+        Loop[] keptLoops = new Loop[nextLoop];
+        for (int l = 0; l < loop.length; l++)
+            if (loop[l] >= 0)
+                keptLoops[loop[l]] = new Loop(kept(loops.get(l).seeds(), item));
+        return new PlanGraph(keptItems, keptRecipes, List.of(keptLoops), truncated);
+    }
+
     private static List<Flow> kept(List<Flow> flows, int[] item) {
         List<Flow> out = new ArrayList<>(flows.size());
         for (Flow f : flows)

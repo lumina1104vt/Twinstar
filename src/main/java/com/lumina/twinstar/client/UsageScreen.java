@@ -24,6 +24,9 @@ import org.jetbrains.annotations.Nullable;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -53,18 +56,20 @@ public class UsageScreen extends Screen implements KeyHover {
     private static final String[] ARROW_DOWN = {"#####", ".###.", "..#.."};
     private static final String[] CROSS = {"#...#", ".#.#.", "..#..", ".#.#.", "#...#"};
     private static final String[] ARROW_RIGHT = {"#..", "##.", "###", "##.", "#.."};
+    private static final String[] ARROW_LEFT = {"..#", ".##", "###", ".##", "..#"};
 
     // what the player chose last stays for the next time the screen opens
     private static int window = 1;
     private static boolean byInterface;
+    private static final java.util.Set<Object> OPEN_ITEMS = new java.util.HashSet<>();
     private static UsageOrder.Sort sort = UsageOrder.Sort.AMOUNT;
     private static boolean ascending;
     /** machines that used nothing in the window are hidden unless this is on */
     private static boolean showIdle;
-    /** the groups the player folded (by {@link #groupKey}) */
-    private static final java.util.Set<String> COLLAPSED = new java.util.HashSet<>();
 
     private final Supplier<Screen> back;
+    /** null when opened from a screen that has no terminal under it: then there are no other pages */
+    private final @Nullable TerminalTabs tabs;
     private final EditBox search;
     private final KeyHits hits = new KeyHits();
     private final List<Click> clicks = new ArrayList<>();
@@ -88,9 +93,10 @@ public class UsageScreen extends Screen implements KeyHover {
         }
     }
 
-    public UsageScreen(Supplier<Screen> back) {
+    UsageScreen(Supplier<Screen> back, @Nullable TerminalTabs tabs) {
         super(Component.translatable("gui.twinstar.usage.title"));
         this.back = back;
+        this.tabs = tabs;
         UsagePackets.UsageCache.clear();
         UsagePackets.UsageCache.ask();
         this.search = new EditBox(Minecraft.getInstance().font, 0, 0, 120, 12, Component.translatable("gui.twinstar.usage.search"));
@@ -104,10 +110,10 @@ public class UsageScreen extends Screen implements KeyHover {
 
     /** Opens the screen from the screen now open, coming back to {@code back}. */
     public static void open(Supplier<Screen> back) {
-        Minecraft.getInstance().setScreen(new UsageScreen(back));
+        Minecraft.getInstance().setScreen(new UsageScreen(back, null));
     }
 
-    /** A 16x16 button for other screens' toolbars that opens the screen. */
+    /** A 16x16 button for other screens' toolbars that opens this one. */
     public static Button button(int x, int y, Runnable onPress) {
         Button b = new Button(x, y, 16, 16, Component.translatable("gui.twinstar.usage.open"), btn -> onPress.run(),
                 supplier -> supplier.get()) {
@@ -146,7 +152,7 @@ public class UsageScreen extends Screen implements KeyHover {
     private void rebuild() {
         dirty = false;
         UsageSnapshot s = snapshot;
-        model = s == null || !s.allowed() ? null : UsageModel.build(s, window, byInterface, sort, ascending, search.getValue(), !showIdle);
+        model = s == null || !s.allowed() ? null : UsageModel.build(s, window, false, sort, ascending, search.getValue(), !showIdle);
         if (selected != null && (model == null || model.find(selected) == null))
             selected = null;
     }
@@ -168,13 +174,21 @@ public class UsageScreen extends Screen implements KeyHover {
         var font = this.font;
 
         // title and search
-        g.drawString(font, title, 8, 7, TEXT, false);
-        int sx = width - 8 - 130;
+        int searchW = Math.max(60, Math.min(130, width / 4));
+        int sx = width - 8 - searchW;
+        if (tabs == null) {
+            g.drawString(font, title, 8, 7, TEXT, false);
+        } else {
+            TerminalTabs.draw(g, font, mx, my, TerminalTabs.Tab.USAGE, sx - 22);
+            var over = TerminalTabs.at(font, mx, my, sx - 22);
+            if (over != null && over != TerminalTabs.Tab.USAGE)
+                clicks.add(new Click(mx, my, 1, 1, () -> tabs.open(over)));
+        }
         search.setX(sx + 4);
         search.setY(7);
-        search.setWidth(122);
-        g.fill(sx, 4, sx + 130, 19, search.isFocused() ? BUTTON_HOT : PANEL_LINE);
-        g.fill(sx + 1, 5, sx + 129, 18, 0xFF040408);
+        search.setWidth(searchW - 8);
+        g.fill(sx, 4, sx + searchW, 19, search.isFocused() ? BUTTON_HOT : PANEL_LINE);
+        g.fill(sx + 1, 5, sx + searchW - 1, 18, 0xFF040408);
         search.render(g, mx, my, partialTick);
         if (search.getValue().isEmpty() && !search.isFocused())
             g.drawString(font, Component.translatable("gui.twinstar.usage.search"), sx + 4, 8, 0xFF5C5878, false);
@@ -281,7 +295,7 @@ public class UsageScreen extends Screen implements KeyHover {
                     : "gui.twinstar.usage.nomatch");
         }
         else {
-            List<Component> t1 = list(g, mx, my);
+            List<Component> t1 = itemList(g, mx, my);
             if (t1 != null)
                 tooltip = t1;
         }
@@ -328,100 +342,194 @@ public class UsageScreen extends Screen implements KeyHover {
         return w;
     }
 
-    private static final int HEADER_H = 14, MACHINE_H = 30;
+    /** One use of an item: the machine and its row. */
+    private record Use(UsageSnapshot.Machine machine, UsageSnapshot.Row row) {
+    }
 
-    /** The machine list; returns a tooltip when the mouse is on something that has one. */
-    private @Nullable List<Component> list(GuiGraphics g, int mx, int my) {
+    /** A heading inside an opened item: the interface its machines below stand behind. */
+    private record Head(UsageSnapshot.Machine first, int count) {
+    }
+
+    private static final int ITEM_H = 20, USE_H = 14, HEADER_H = 14;
+
+    private static BigInteger[] zeros() {
+        BigInteger[] z = new BigInteger[UsageSnapshot.WINDOWS];
+        java.util.Arrays.fill(z, BigInteger.ZERO);
+        return z;
+    }
+
+    /** For what only knows a long (the item tooltip): the sums stop at one. */
+    private static long[] clamped(BigInteger[] sums) {
+        long[] out = new long[sums.length];
+        BigInteger max = BigInteger.valueOf(Long.MAX_VALUE);
+        for (int i = 0; i < out.length; i++)
+            out[i] = sums[i].min(max).longValue();
+        return out;
+    }
+
+    /**
+     * "384/min" for a sum over machines, which can pass a long: then it is worked out and written in big numbers. (Each machine's own
+     * amount is kept as a long, so a sum is exact only while no machine is at that limit.)
+     */
+    private static String bigRateText(AEKey key, BigInteger total, long spanTicks) {
+        if (total.bitLength() < 63)
+            return UsageModel.rateText(key, total.longValue(), spanTicks);
+        long span = Math.max(200, spanTicks);
+        BigInteger perMinute = total.multiply(BigInteger.valueOf(1200)).divide(BigInteger.valueOf(span))
+                .divide(BigInteger.valueOf(Math.max(1, key.getType().getAmountPerUnit())));
+        return Component.translatable("gui.twinstar.usage.per_min", BigAmountFormat.unitForm(perMinute)).getString();
+    }
+
+    /** Which way material moves for a block of the list: out of the network (used up, sent on) or into it (brought in). */
+    private record Group(boolean in, Map<AEKey, BigInteger[]> sums, Map<AEKey, List<Use>> uses, List<AEKey> order) {
+    }
+
+    /** An opened item of one of the two directions. */
+    private record Open(boolean in, AEKey key) {
+    }
+
+    /**
+     * The list in two blocks, as the machines were before: what the network gave out (used up by machines, sent on by buses and
+     * providers) and what was brought into it. In each, every item once with what the whole network moved of it; opened, it shows
+     * the machines, one under the other or under the interface each stands behind (the "by interface" button). The machine rows are
+     * the same as before, so a pick shows the same panel and a second click lights the machine up.
+     */
+    private @Nullable List<Component> itemList(GuiGraphics g, int mx, int my) {
         var m = model;
         UsageSnapshot s = snapshot;
         if (m == null || s == null)
             return null;
+        Group out = new Group(false, new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        Group in = new Group(true, new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        for (var line : m.lines()) {
+            var e = line.machine();
+            if (e == null)
+                continue;
+            Group group = UsageModel.isImporter(e.machine()) ? in : out;
+            for (UsageSnapshot.Row r : e.rows()) {
+                if (r.totals()[window] <= 0)
+                    continue;
+                BigInteger[] sum = group.sums().computeIfAbsent(r.key(), k -> zeros());
+                for (int w = 0; w < UsageSnapshot.WINDOWS; w++)
+                    sum[w] = sum[w].add(BigInteger.valueOf(r.totals()[w]));
+                group.uses().computeIfAbsent(r.key(), k -> new ArrayList<>()).add(new Use(e.machine(), r));
+            }
+        }
+        List<Group> groups = new ArrayList<>();
+        for (Group group : List.of(out, in)) {
+            group.order().addAll(group.sums().keySet());
+            // the same direction flag as before: by name it starts ascending, by amount and rate the biggest first
+            Comparator<AEKey> by = sort == UsageOrder.Sort.NAME
+                    ? Comparator.comparing(k -> AEKeyRendering.getDisplayName(k).getString())
+                    : Comparator.comparing(k -> group.sums().get(k)[window].divide(BigInteger.valueOf(Math.max(1, k.getType().getAmountPerUnit()))));
+            group.order().sort(ascending ? by : by.reversed());
+            if (!group.order().isEmpty())
+                groups.add(group);
+        }
+        // what each opened item shows under it
+        Map<Open, List<Object>> shownRows = new LinkedHashMap<>();
         int total = 0;
-        boolean folded = false;
-        for (var line : m.lines())
-            if (line.machine() == null) {
-                total += HEADER_H;
-                folded = COLLAPSED.contains(groupKey(line.first()));
-            } else if (!folded)
-                total += MACHINE_H;
+        for (Group group : groups) {
+            total += HEADER_H;
+            for (AEKey k : group.order()) {
+                total += ITEM_H;
+                Open id = new Open(group.in(), k);
+                if (!OPEN_ITEMS.contains(id))
+                    continue;
+                List<Object> rows = new ArrayList<>();
+                if (byInterface) {
+                    Map<String, List<Use>> byIface = new LinkedHashMap<>();
+                    for (Use u : group.uses().get(k))
+                        byIface.computeIfAbsent(u.machine().ifaceId(), i -> new ArrayList<>()).add(u);
+                    for (List<Use> part : byIface.values()) {
+                        rows.add(new Head(part.get(0).machine(), part.size()));
+                        rows.addAll(part);
+                    }
+                } else {
+                    rows.addAll(group.uses().get(k));
+                }
+                shownRows.put(id, rows);
+                total += rows.size() * USE_H;
+            }
+        }
         listHeight = total;
         listBar.offset = Math.max(0, Math.min(listBar.offset, total - listH));
         scissor(g, listX, listY, listX + listW, listY + listH);
         List<Component> tip = null;
         int y = listY - listBar.offset;
-        folded = false;
-        for (var line : m.lines()) {
-            var e = line.machine();
-            if (e == null) {
-                String key = groupKey(line.first());
-                folded = COLLAPSED.contains(key);
-                if (y + HEADER_H > listY && y < listY + listH) {
-                    boolean headOver = mx >= listX && mx < listX + listW && my >= y && my < y + HEADER_H && my >= listY && my < listY + listH;
-                    g.fill(listX, y, listX + listW, y + HEADER_H, headOver ? ROW_HOT : HEADER);
-                    PixelIcon.draw(g, folded ? ARROW_RIGHT : ARROW_DOWN, listX + 5, folded ? y + 4 : y + 5, ACCENT);
-                    int clickTop = Math.max(y, listY), clickBottom = Math.min(y + HEADER_H, listY + listH);
-                    clicks.add(new Click(listX, clickTop, listW, Math.max(0, clickBottom - clickTop), () -> {
-                        if (!COLLAPSED.remove(key))
-                            COLLAPSED.add(key);
+        for (Group group : groups) {
+            // the block's heading: an arrow out of the network, or into it, and how many kinds
+            if (y + HEADER_H > listY && y < listY + listH) {
+                g.fill(listX, y, listX + listW, y + HEADER_H, HEADER);
+                PixelIcon.draw(g, group.in() ? ARROW_LEFT : ARROW_RIGHT, listX + 5, y + 4, group.in() ? INTERFACE : STOCK);
+                g.drawString(font, font.plainSubstrByWidth(Component.translatable(group.in() ? "gui.twinstar.usage.dir.in" : "gui.twinstar.usage.dir.out",
+                        group.order().size()).getString(), listW - 20), listX + 14, y + 3, ACCENT, false);
+            }
+            y += HEADER_H;
+            for (AEKey key : group.order()) {
+                Open id = new Open(group.in(), key);
+                boolean open = OPEN_ITEMS.contains(id);
+                BigInteger[] sum = group.sums().get(key);
+                if (y + ITEM_H > listY && y < listY + listH) {
+                    boolean over = mx >= listX && mx < listX + listW && my >= y && my < y + ITEM_H - 1 && my >= listY && my < listY + listH;
+                    g.fill(listX, y, listX + listW, y + ITEM_H - 1, over ? ROW_HOT : ROW);
+                    PixelIcon.draw(g, open ? ARROW_DOWN : ARROW_RIGHT, listX + 5, open ? y + 8 : y + 7, ACCENT);
+                    AEKeyRendering.drawInGui(Minecraft.getInstance(), g, listX + 14, y + 1, key);
+                    hits.add(key, listX + 14, y + 1, 16, 16);
+                    String rate = bigRateText(key, sum[window], s.spans()[window]);
+                    String count = Component.translatable("gui.twinstar.usage.item_machines", group.uses().get(key).size()).getString();
+                    g.drawString(font, font.plainSubstrByWidth(AEKeyRendering.getDisplayName(key).getString(),
+                            listW - 34 - font.width(rate) - font.width(count) - 16), listX + 34, y + 6, TEXT, false);
+                    g.drawString(font, count, listX + listW - 8 - font.width(rate) - 10 - font.width(count), y + 6, DIM, false);
+                    g.drawString(font, rate, listX + listW - 8 - font.width(rate), y + 6, ACCENT, false);
+                    int top = Math.max(y, listY), bottom = Math.min(y + ITEM_H - 1, listY + listH);
+                    clicks.add(new Click(listX, top, listW, Math.max(0, bottom - top), () -> {
+                        if (!OPEN_ITEMS.remove(id))
+                            OPEN_ITEMS.add(id);
                     }));
-                    Component head = line.first().side() == UsageStore.TRANSFER_SIDE
-                            ? Component.translatable("gui.twinstar.usage.senders_head", line.count())
-                            : Component.translatable("gui.twinstar.usage.iface_head", UsageModel.ifaceTitle(line.first()),
-                            pos(line.first().ifacePos()), line.count());
-                    g.drawString(font, font.plainSubstrByWidth(head.getString(), listW - 20), listX + 14, y + 3, ACCENT, false);
+                    if (over)
+                        tip = itemTip(new UsageSnapshot.Row(key, clamped(sum)), s);
                 }
-                y += HEADER_H;
-                continue;
-            }
-            if (folded)
-                continue;
-            if (y + MACHINE_H > listY && y < listY + listH) {
-                int indent = line.indent() ? 8 : 0;
-                int rx = listX + indent, rw = listW - indent;
-                boolean over = mx >= rx && mx < rx + rw && my >= y && my < y + MACHINE_H - 1 && my >= listY && my < listY + listH;
-                boolean sel = e.machine().id().equals(selected);
-                g.fill(rx, y, rx + rw, y + MACHINE_H - 1, sel ? ROW_SELECTED : over ? ROW_HOT : ROW);
-                if (sel)
-                    g.fill(rx, y, rx + 2, y + MACHINE_H - 1, ACCENT);
-                String pos = pos(e.machine().pos());
-                int posW = font.width(pos);
-                g.drawString(font, font.plainSubstrByWidth(e.machine().name().getString(), rw - posW - 14), rx + 6, y + 3, TEXT, false);
-                g.drawString(font, pos, rx + rw - posW - 5, y + 3, DIM, false);
-                int clickTop = Math.max(y, listY), clickBottom = Math.min(y + MACHINE_H - 1, listY + listH);
-                clicks.add(new Click(rx, clickTop, rw, Math.max(0, clickBottom - clickTop), () -> pick(e.machine())));
-                // the biggest users, each an icon and its rate
-                int ix = rx + 6;
-                boolean any = false;
-                for (UsageSnapshot.Row r : e.rows()) {
-                    if (r.totals()[window] <= 0)
-                        continue;
-                    String rate = UsageModel.rateText(r.key(), r.totals()[window], s.spans()[window]);
-                    int cw = 18 + font.width(rate) + 6;
-                    if (ix + cw > rx + rw - 4)
-                        break;
-                    AEKeyRendering.drawInGui(Minecraft.getInstance(), g, ix, y + 11, r.key());
-                    hits.add(r.key(), ix, y + 11, 16, 16);
-                    g.drawString(font, rate, ix + 18, y + 16, DIM, false);
-                    if (mx >= ix && mx < ix + cw - 4 && my >= y + 11 && my < y + 27 && my >= listY && my < listY + listH)
-                        tip = itemTip(r, s);
-                    ix += cw;
-                    any = true;
+                y += ITEM_H;
+                if (!open)
+                    continue;
+                for (Object row : shownRows.get(id)) {
+                    if (y + USE_H > listY && y < listY + listH) {
+                        if (row instanceof Head h) {
+                            int rx = listX + 14, rw = listW - 14;
+                            g.fill(rx, y, rx + rw, y + USE_H - 1, HEADER);
+                            Component head = h.first().side() == UsageStore.TRANSFER_SIDE
+                                    ? Component.translatable(UsageModel.isImporter(h.first()) ? "gui.twinstar.usage.imports_head" : "gui.twinstar.usage.senders_head", h.count())
+                                    : Component.translatable("gui.twinstar.usage.iface_head", UsageModel.ifaceTitle(h.first()), pos(h.first().ifacePos()), h.count());
+                            g.drawString(font, font.plainSubstrByWidth(head.getString(), rw - 12), rx + 6, y + 3, ACCENT, false);
+                        } else if (row instanceof Use u) {
+                            int indent = byInterface ? 22 : 14;
+                            int rx = listX + indent, rw = listW - indent;
+                            boolean over = mx >= rx && mx < rx + rw && my >= y && my < y + USE_H - 1 && my >= listY && my < listY + listH;
+                            boolean sel = u.machine().id().equals(selected);
+                            g.fill(rx, y, rx + rw, y + USE_H - 1, sel ? ROW_SELECTED : over ? ROW_HOT : ROW);
+                            if (sel)
+                                g.fill(rx, y, rx + 2, y + USE_H - 1, ACCENT);
+                            String rate = UsageModel.rateText(key, u.row().totals()[window], s.spans()[window]);
+                            String where = pos(u.machine().pos());
+                            int right = rx + rw - 6 - font.width(rate);
+                            g.drawString(font, rate, right, y + 3, TEXT, false);
+                            g.drawString(font, where, right - 8 - font.width(where), y + 3, DIM, false);
+                            g.drawString(font, font.plainSubstrByWidth(u.machine().name().getString(), right - 8 - font.width(where) - rx - 14), rx + 6, y + 3, TEXT, false);
+                            int top = Math.max(y, listY), bottom = Math.min(y + USE_H - 1, listY + listH);
+                            UsageSnapshot.Machine machine = u.machine();
+                            clicks.add(new Click(rx, top, rw, Math.max(0, bottom - top), () -> pick(machine)));
+                            if (over && tip == null)
+                                tip = machineTip(machine);
+                        }
+                    }
+                    y += USE_H;
                 }
-                if (!any)
-                    g.drawString(font, Component.translatable(e.machine().side() == UsageStore.TRANSFER_SIDE ? "gui.twinstar.usage.idle_sent" : "gui.twinstar.usage.idle"), rx + 6, y + 16, 0xFF5C5878, false);
-                if (over && tip == null)
-                    tip = machineTip(e.machine());
             }
-            y += MACHINE_H;
         }
         g.disableScissor();
         listBar.drawBar(g, listX + listW - 4, listY, 4, listH, listHeight, listH);
         return tip;
-    }
-
-    /** Tells a group of the list from the others (an interface; the senders; the ones that brought in). */
-    private static String groupKey(UsageSnapshot.Machine first) {
-        return first.side() == UsageStore.TRANSFER_SIDE ? "S" : first.ifaceId();
     }
 
     /** A click on a row: it is the picked one; a second click on it at once lights it up in the world. */

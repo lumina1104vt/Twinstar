@@ -58,6 +58,18 @@ public class Twinstar {
                 com.lumina.twinstar.usage.UsagePackets.Request::handle);
         registrar.playToClient(com.lumina.twinstar.usage.UsagePackets.Reply.TYPE, com.lumina.twinstar.usage.UsagePackets.Reply.STREAM_CODEC,
                 com.lumina.twinstar.usage.UsagePackets.Reply::handle);
+        registrar.playToServer(com.lumina.twinstar.usage.FinderPackets.Request.TYPE, com.lumina.twinstar.usage.FinderPackets.Request.STREAM_CODEC,
+                com.lumina.twinstar.usage.FinderPackets.Request::handle);
+        registrar.playToClient(com.lumina.twinstar.usage.FinderPackets.Reply.TYPE, com.lumina.twinstar.usage.FinderPackets.Reply.STREAM_CODEC,
+                com.lumina.twinstar.usage.FinderPackets.Reply::handle);
+        registrar.playToServer(com.lumina.twinstar.usage.PatternSitePackets.Request.TYPE, com.lumina.twinstar.usage.PatternSitePackets.Request.STREAM_CODEC,
+                com.lumina.twinstar.usage.PatternSitePackets.Request::handle);
+        registrar.playToClient(com.lumina.twinstar.usage.PatternSitePackets.Reply.TYPE, com.lumina.twinstar.usage.PatternSitePackets.Reply.STREAM_CODEC,
+                com.lumina.twinstar.usage.PatternSitePackets.Reply::handle);
+        registrar.playToServer(com.lumina.twinstar.requests.RequestPackets.Edit.TYPE, com.lumina.twinstar.requests.RequestPackets.Edit.STREAM_CODEC,
+                com.lumina.twinstar.requests.RequestPackets.Edit::handle);
+        registrar.playToClient(com.lumina.twinstar.requests.RequestPackets.Reply.TYPE, com.lumina.twinstar.requests.RequestPackets.Reply.STREAM_CODEC,
+                com.lumina.twinstar.requests.RequestPackets.Reply::handle);
         registrar.playToClient(JeiPackets.Request.TYPE, JeiPackets.Request.STREAM_CODEC, JeiPackets.Request::handle);
         registrar.playToServer(JeiPackets.Recipes.TYPE, JeiPackets.Recipes.STREAM_CODEC, JeiPackets.Recipes::handle);
     }

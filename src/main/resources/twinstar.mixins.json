@@ -14,7 +14,8 @@
     "GenericStackInvMixin",
     "InterfaceLogicMixin",
     "PatternProviderLogicMixin",
-    "StorageExportStrategyMixin"
+    "StorageExportStrategyMixin",
+    "NetworkStorageMixin"
   ],
   "client": [
     "client.MEStorageScreenMixin",

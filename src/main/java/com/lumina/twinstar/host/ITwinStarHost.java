@@ -62,4 +62,13 @@ public interface ITwinStarHost extends IActionHost {
      */
     default void markJobsChanged() {
     }
+
+    /** The stock requests kept with this hub (what the network is asked to keep in stock); null when there are none. */
+    default @Nullable CompoundTag getRequestsTag() {
+        return null;
+    }
+
+    /** The service changed the requests: the block keeps them and saves. Null clears them. */
+    default void setRequestsTag(@Nullable CompoundTag requests) {
+    }
 }

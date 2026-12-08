@@ -21,7 +21,7 @@ import java.util.List;
  */
 public record PlanView(AEKey target, String amount, int patterns, long planNanos, String usage, String freeCapacity,
                        String parallel, boolean complete, boolean fits, List<Row> rows, boolean truncated,
-                       List<Missing> missing, PlanGraph graph) {
+                       List<Missing> missing, PlanGraph graph, long[] stages) {
 
     /** {@code freeCapacity} / {@code parallel} for "no limit". */
     public static final String UNLIMITED = "";
@@ -70,6 +70,7 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
             buf.writeBoolean(m.machine());
         }
         graph.write(buf);
+        buf.writeLongArray(stages);
     }
 
     public static PlanView read(RegistryFriendlyByteBuf buf) {
@@ -93,6 +94,6 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
         for (int i = 0; i < m; i++)
             missing.add(new Missing(AEKey.readKey(buf), buf.readUtf(), buf.readBoolean()));
         return new PlanView(target, amount, patterns, nanos, usage, free, parallel, complete, fits, rows, truncated, missing,
-                PlanGraph.read(buf));
+                PlanGraph.read(buf), buf.readLongArray());
     }
 }

@@ -36,6 +36,11 @@ public final class UsageModel {
         }
 
         @Override
+        public boolean importer(UsageSnapshot.Machine m) {
+            return isImporter(m);
+        }
+
+        @Override
         public String ifaceName(UsageSnapshot.Machine m) {
             return ifaceTitle(m).getString();
         }
@@ -97,6 +102,14 @@ public final class UsageModel {
         return n;
     }
 
+    /** A block that did nothing but bring material into the network. */
+    public static boolean isImporter(UsageSnapshot.Machine m) {
+        int sends = com.lumina.twinstar.monitor.Transfers.PROVIDER | com.lumina.twinstar.monitor.Transfers.EXPORT_BUS
+                | com.lumina.twinstar.monitor.Transfers.INTERFACE | com.lumina.twinstar.monitor.Transfers.OTHER;
+        return m.side() == com.lumina.twinstar.usage.UsageStore.TRANSFER_SIDE
+                && (m.kinds() & com.lumina.twinstar.monitor.Transfers.IMPORT_BUS) != 0 && (m.kinds() & sends) == 0;
+    }
+
     /** The interface own name, or what it is called without one. */
     public static Component ifaceTitle(UsageSnapshot.Machine m) {
         return m.ifaceName() != null ? m.ifaceName() : Component.translatable("gui.twinstar.usage.interface_default");
@@ -109,7 +122,7 @@ public final class UsageModel {
 
     /** "384/min", the amount in the key own short form. */
     public static String rateText(AEKey key, long total, long spanTicks) {
-        return Component.translatable("gui.twinstar.usage.per_min", key.formatAmount(UsageOrder.perMinute(total, spanTicks), AmountFormat.SLOT))
+        return Component.translatable("gui.twinstar.usage.per_min", key.formatAmount(Math.max(0, UsageOrder.perMinute(total, spanTicks)), AmountFormat.SLOT))
                 .getString();
     }
 }

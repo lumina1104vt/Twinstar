@@ -24,8 +24,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import static com.lumina.twinstar.client.ui.PlanUI.CRAFT;
 import static com.lumina.twinstar.client.ui.PlanUI.DIM;
@@ -58,12 +60,16 @@ public class TheoryGraphView extends GraphView {
     private @Nullable AEKey focus;
     private @Nullable AEKey shownFocus;
     private int filter = NONE, shownFilter = NONE;
+    /** the whole map was asked for (the All button): opening shows nothing until the player searches or asks for everything */
+    private boolean everything, shownEverything;
     private @Nullable AEKey selected;
 
     // the graph shown: graph index → map index
     private int[] itemOf = new int[0], recipeOf = new int[0];
     /** per map item: the patterns making it */
     private int[][] producers = new int[0][];
+    /** per map item: the patterns using it */
+    private int[][] consumers = new int[0][];
 
     private List<Integer> results = List.of();
     private String resultsFor = "";
@@ -74,6 +80,15 @@ public class TheoryGraphView extends GraphView {
     private int panelScroll, panelHeight;
     /** the side panel's "only its part" button, where it was drawn */
     private int partX, partY, partW;
+    /**
+     * In a part (one item and what goes into it) an item's recipes are shown only for the item itself and for the items
+     * opened by their +/- tab: otherwise the whole tree below it is drawn at once, a lump.
+     */
+    private final Set<AEKey> opened = new HashSet<>();
+    /** items whose uses are shown too: what they go into, up from them (also folded until asked for) */
+    private final Set<AEKey> openedUp = new HashSet<>();
+    /** which items of the map are roots of the graph shown: they show their recipes without being opened */
+    private boolean[] rootOf = new boolean[0];
 
     public TheoryGraphView(@Nullable AEKey start, EditBox search, Runnable back) {
         super(back);
@@ -88,7 +103,7 @@ public class TheoryGraphView extends GraphView {
 
     public void tick() {
         TheoryMap map = TheoryCache.map();
-        if (map != shownMap || focus != shownFocus || filter != shownFilter)
+        if (map != shownMap || focus != shownFocus || filter != shownFilter || everything != shownEverything)
             rebuild(map);
         String text = search.getValue().trim().toLowerCase(Locale.ROOT);
         if (!text.equals(resultsFor) || map != shownMap) {
@@ -111,8 +126,12 @@ public class TheoryGraphView extends GraphView {
     private void showPart(@Nullable AEKey key) {
         focus = key;
         filter = NONE;
-        if (key != null)
+        opened.clear();
+        openedUp.clear();
+        if (key != null) {
             selected = key;
+            everything = false;
+        }
         panelScroll = 0;
         tick();
     }
@@ -125,7 +144,8 @@ public class TheoryGraphView extends GraphView {
         shownMap = map;
         shownFocus = focus;
         shownFilter = filter;
-        if (map == null) {
+        shownEverything = everything;
+        if (map == null || isBlank()) {
             setGraph(null, false);
             return;
         }
@@ -141,6 +161,17 @@ public class TheoryGraphView extends GraphView {
         for (int p = 0; p < m; p++)
             for (TheoryMap.Out o : map.patterns().get(p).outputs())
                 producers[o.item()][count[o.item()]++] = p;
+        Arrays.fill(count, 0);
+        for (TheoryMap.Pattern p : map.patterns())
+            for (TheoryMap.In in : p.inputs())
+                count[in.item()]++;
+        consumers = new int[n][];
+        for (int i = 0; i < n; i++)
+            consumers[i] = new int[count[i]];
+        Arrays.fill(count, 0);
+        for (int p = 0; p < m; p++)
+            for (TheoryMap.In in : map.patterns().get(p).inputs())
+                consumers[in.item()][count[in.item()]++] = p;
 
         // which items and patterns: all, one kind, or the found item (or the loops) and everything that goes into it
         int[] itemAt = new int[n];
@@ -151,32 +182,39 @@ public class TheoryGraphView extends GraphView {
             setGraph(null, false);
             return;
         }
-        if (start < 0 && filter != LOOPS) {
-            boolean[] used = new boolean[n];
-            for (TheoryMap.Pattern p : map.patterns()) {
-                p.inputs().forEach(in -> used[in.item()] = true);
-                p.outputs().forEach(out -> used[out.item()] = true);
-            }
+        // the roots: what is shown with its recipes at once. The found item; the items in loops; else the end products (made by
+        // some pattern, used by none). Everything below them is folded: an item's recipes show when its +/- tab is opened.
+        boolean[] root = new boolean[n];
+        if (start >= 0) {
+            root[start] = true;
+        } else if (filter == LOOPS) {
             for (int i = 0; i < n; i++)
-                if (filter != PATTERNS || used[i]) {
-                    itemAt[i] = items.size();
-                    items.add(i);
-                }
-            if (filter != ITEMS)
-                for (int p = 0; p < m; p++)
-                    patterns.add(p);
+                root[i] = map.items().get(i).loop() >= 0;
         } else {
-            boolean[] patternIn = new boolean[m];
-            Deque<Integer> queue = new ArrayDeque<>();
+            boolean[] consumed = new boolean[n];
+            for (TheoryMap.Pattern p : map.patterns())
+                p.inputs().forEach(in -> consumed[in.item()] = true);
+            boolean any = false;
             for (int i = 0; i < n; i++)
-                if (start < 0 ? map.items().get(i).loop() >= 0 : i == start) {
-                    itemAt[i] = items.size();
-                    items.add(i);
-                    queue.add(i);
-                }
-            while (!queue.isEmpty()) {
-                int x = queue.poll();
-                for (int p : producers[x]) {
+                any |= root[i] = producers[i].length > 0 && !consumed[i];
+            if (!any)
+                for (int i = 0; i < n; i++)
+                    root[i] = producers[i].length > 0;
+        }
+        rootOf = root;
+        boolean[] patternIn = new boolean[m];
+        Deque<Integer> queue = new ArrayDeque<>();
+        for (int i = 0; i < n; i++)
+            if (root[i]) {
+                itemAt[i] = items.size();
+                items.add(i);
+                queue.add(i);
+            }
+        while (!queue.isEmpty()) {
+            int x = queue.poll();
+            if (openedUp.contains(map.items().get(x).key()))
+                for (int p : consumers[x]) {
+                    // what it goes into: those patterns, with all they take and make
                     if (patternIn[p])
                         continue;
                     patternIn[p] = true;
@@ -187,9 +225,30 @@ public class TheoryGraphView extends GraphView {
                             items.add(in.item());
                             queue.add(in.item());
                         }
+                    for (TheoryMap.Out out : map.patterns().get(p).outputs())
+                        if (itemAt[out.item()] < 0) {
+                            itemAt[out.item()] = items.size();
+                            items.add(out.item());
+                            queue.add(out.item());
+                        }
                 }
+            if (!root[x] && !opened.contains(map.items().get(x).key()))
+                continue;       // its recipes are folded
+            for (int p : producers[x]) {
+                if (patternIn[p])
+                    continue;
+                patternIn[p] = true;
+                patterns.add(p);
+                for (TheoryMap.In in : map.patterns().get(p).inputs())
+                    if (itemAt[in.item()] < 0) {
+                        itemAt[in.item()] = items.size();
+                        items.add(in.item());
+                        queue.add(in.item());
+                    }
             }
         }
+        if (start < 0 && filter == ITEMS)
+            patterns.clear();       // the items alone
         if (items.isEmpty()) {
             setGraph(null, false);
             return;
@@ -293,8 +352,15 @@ public class TheoryGraphView extends GraphView {
         return title;
     }
 
+    /** Nothing asked for yet: no item searched, no filter, not the whole map. */
+    private boolean isBlank() {
+        return focus == null && filter == NONE && !everything;
+    }
+
     @Override
     protected Component emptyText() {
+        if (shownMap != null && isBlank())
+            return Component.translatable("gui.twinstar.theory.blank");
         if (shownMap != null && focus != null)
             return Component.translatable("gui.twinstar.theory.unknown");
         if (shownMap != null && filter != NONE)
@@ -339,6 +405,9 @@ public class TheoryGraphView extends GraphView {
     @Override
     protected void barFilterClicked(int i) {
         filter = filter == i ? NONE : i;
+        everything = true;      // the filters narrow the whole map; the same button again goes back to all of it
+        opened.clear();
+        openedUp.clear();
         focus = null;
         tick();
     }
@@ -373,7 +442,27 @@ public class TheoryGraphView extends GraphView {
             tabs.add(Tab.MISSING);
         if (it.is(TheoryMap.INFINITE))
             tabs.add(Tab.INFINITE);
+        int at = itemOf[item];
+        if (at < rootOf.length && !rootOf[at] && producers[at].length > 0)
+            tabs.add(opened.contains(it.key()) ? Tab.CLOSE : Tab.OPEN);
+        if (at < consumers.length && consumers[at].length > 0)
+            tabs.add(openedUp.contains(it.key()) ? Tab.USES_CLOSE : Tab.USES_OPEN);
         return tabs;
+    }
+
+    @Override
+    protected void tabClicked(int item, Tab tab) {
+        AEKey key = mapItem(item).key();
+        if (tab == Tab.USES_OPEN || tab == Tab.USES_CLOSE) {
+            if (!openedUp.remove(key))
+                openedUp.add(key);
+        } else if (tab == Tab.OPEN || tab == Tab.CLOSE) {
+            if (!opened.remove(key))
+                opened.add(key);
+        } else {
+            return;
+        }
+        rebuild(shownMap);
     }
 
     /** How many times the item's own cost this route's is (×1 for its best); "—" when it cannot run. */
@@ -522,8 +611,13 @@ public class TheoryGraphView extends GraphView {
         return search.getX() + search.getWidth() + 6;
     }
 
+    /** Everywhere but in the view of the whole map itself. */
+    private boolean showsAllButton() {
+        return focus != null || filter != NONE || !everything;
+    }
+
     private boolean onAll(double mx, double my) {
-        return (focus != null || filter != NONE) && mx >= allX() && mx < allX() + ALL_W && my >= search.getY() - 3 && my < search.getY() + search.getHeight() - 1;
+        return showsAllButton() && mx >= allX() && mx < allX() + ALL_W && my >= search.getY() - 3 && my < search.getY() + search.getHeight() - 1;
     }
 
     private boolean onSearch(double mx, double my) {
@@ -626,6 +720,7 @@ public class TheoryGraphView extends GraphView {
             return search.mouseClicked(mx, my, button);
         }
         if (onAll(mx, my)) {
+            everything = true;
             showPart(null);
             return true;
         }
@@ -669,7 +764,7 @@ public class TheoryGraphView extends GraphView {
         int x = search.getX(), y = search.getY();
         g.fill(x - 3, y - 3, x + search.getWidth() + 1, y + search.getHeight() - 1, search.isFocused() ? BUTTON_HOT : PANEL_LINE);
         g.fill(x - 2, y - 2, x + search.getWidth(), y + search.getHeight() - 2, 0xFF040408);
-        if (focus != null || filter != NONE)
+        if (showsAllButton())
             button(g, allX(), y - 3, ALL_W, Component.translatable("gui.twinstar.theory.all"), onAll(mx, my));
         if (search.isFocused() && !results.isEmpty() && shownMap != null) {
             scrollResults(resultScroll);    // the screen may have been resized
@@ -720,7 +815,8 @@ public class TheoryGraphView extends GraphView {
             wrapped(g, Component.translatable("gui.twinstar.theory.pick"), px + 6, top + 6, PANEL_W - 12, DIM);
             return;
         }
-        g.enableScissor(px + 1, top, width, height);
+        int shift = (int) g.pose().last().pose().m31();
+        g.enableScissor(px + 1, top + shift, width, height + shift);
         int x = px + 6, y = top + 6 - panelScroll, w = PANEL_W - 12;
         overlayHits.add(key, x, y, w, 18);
         AEKeyRendering.drawInGui(Minecraft.getInstance(), g, x, y, key);

@@ -26,8 +26,10 @@ public record PlanViewPacket(int containerId, PlanView view) implements CustomPa
 
     public static void handle(PlanViewPacket packet, IPayloadContext context) {
         context.enqueueWork(() -> {
-            if (context.player().containerMenu instanceof PlanMenu menu && menu.containerId == packet.containerId)
+            if (context.player().containerMenu instanceof PlanMenu menu && menu.containerId == packet.containerId) {
+                PlanClock.arrived(packet.view);
                 menu.setView(packet.view);
+            }
         });
     }
 }

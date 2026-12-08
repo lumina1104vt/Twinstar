@@ -50,6 +50,8 @@ public final class HubState {
     final AmountMap pool = new AmountMap();
     Amount used = Amount.ZERO;
     private final Map<WindowKey, Window> windows = new LinkedHashMap<>();
+    /** The same windows by pattern: what an insertion or the stuck check wants is the windows of one pattern, not all of them. */
+    private final Map<Integer, List<Window>> windowsByPattern = new HashMap<>();
     private int rotate;
     long nextJobId = 1;
     /** the engine's detailed log (/twinstar debug), or null */
@@ -357,6 +359,7 @@ public final class HubState {
         orphans.clear();
         restoring.clear();
         windows.clear();
+        windowsByPattern.clear();
     }
 
     // ───────────────────────────── tick ─────────────────────────────
@@ -653,6 +656,7 @@ public final class HubState {
             owner |= r.item() == item && r.has(t.pattern);
         if (!owner)
             have = have.sub(job.protectedSeeds.get(item));
+        have = have.sub(job.standIns().heldFrom(job.snap.pattern(t.pattern), item));
         return have.clampNonNegative();
     }
 
@@ -682,21 +686,15 @@ public final class HubState {
         }
     }
 
-    /** Takes from the slot's own item first, then (substitution allowed) from the others, most stocked first. */
+    /** What stands in for the slot's item first, then that item, then other substitutes ({@link StandIns}). */
     private void takeSlot(Job job, Pattern pat, int s, Amount amount) {
-        Amount left = amount;
-        left = left.sub(removeFromJob(job, pat.inputItem(s), left));
-        if (left.signum() > 0 && pat.allowSubst) {
-            List<Integer> alts = new ArrayList<>();
-            for (int a = 0; a < pat.alternativeCount(s); a++)
-                alts.add(pat.alternative(s, a));
-            alts.sort((x, y) -> job.inventory.get(y).compareTo(job.inventory.get(x)));
-            for (int alt : alts) {
-                if (left.signum() <= 0)
-                    break;
-                left = left.sub(removeFromJob(job, alt, left));
-            }
-        }
+        for (StandIns.Take t : job.standIns().take(pat, s, amount, item -> spare(job, pat, item)))
+            removeFromJob(job, t.item(), t.amount());
+    }
+
+    /** What of an item in the job the pattern may take: not what stands in elsewhere. */
+    private static Amount spare(Job job, Pattern pat, int item) {
+        return job.inventory.get(item).sub(job.standIns().heldFrom(pat, item)).clampNonNegative();
     }
 
     /** Items leaving the job (used up or sent out) release capacity. */
@@ -788,7 +786,7 @@ public final class HubState {
                 long share = left / m;
                 long extra = left % m;
                 boolean progress = false;
-                List<PatternSite> full = new ArrayList<>();
+                Set<PatternSite> full = new java.util.HashSet<>();
                 for (int i = 0; i < m; i++) {
                     PatternSite prov = open.get((i + rotate) % m);
                     long k = share + (i < extra ? 1 : 0);
@@ -797,7 +795,7 @@ public final class HubState {
                     // a place that takes many runs in one push costs the same call for 1 as for thousands: its whole share
                     // goes at once, no window to feel out how many pushes a tick it stands
                     long most = batch && k > 1 ? Math.max(1, prov.maxRuns(details, k)) : 1;
-                    Window w = windows.computeIfAbsent(new WindowKey(prov, t.pattern), key -> new Window());
+                    Window w = windowOf(prov, t.pattern);
                     long cap = most > 1 ? Long.MAX_VALUE : w.size.saturatedLong();
                     k = Math.min(k, cap);
                     long pushed = 0;
@@ -822,6 +820,7 @@ public final class HubState {
                         if (most > 1)
                             w.onBatchResult(take, accepted);
                         if (!accepted) {
+                            giveBackStandIns(job, pat, inputs, env);
                             returnInputs(job, inputs, env);     // a smaller batch is tried next tick
                             break;
                         }
@@ -842,7 +841,7 @@ public final class HubState {
                     if (pushed < k || pushed >= cap)
                         full.add(prov);     // refused, or its window is used up for this tick
                 }
-                open.removeAll(full);
+                open.removeIf(full::contains);
                 if (!progress)
                     break;
             }
@@ -850,6 +849,32 @@ public final class HubState {
                 break;
         }
         return Amount.of(sent);
+    }
+
+    private Window windowOf(PatternSite provider, int pattern) {
+        return windows.computeIfAbsent(new WindowKey(provider, pattern), key -> {
+            Window w = new Window();
+            windowsByPattern.computeIfAbsent(pattern, p -> new ArrayList<>()).add(w);
+            return w;
+        });
+    }
+
+    /** The windows of the patterns the running jobs make {@code item} with. */
+    private List<Window> windowsProducing(int item) {
+        if (windows.isEmpty())
+            return List.of();
+        Set<Integer> patterns = new java.util.HashSet<>();
+        for (Job j : jobs)
+            for (Task t : j.tasks)
+                if (!patterns.contains(t.pattern)) {
+                    Pattern p = j.snap.pattern(t.pattern);
+                    if (p != null && p.produces(item))
+                        patterns.add(t.pattern);
+                }
+        List<Window> out = new ArrayList<>();
+        for (int pattern : patterns)
+            out.addAll(windowsByPattern.getOrDefault(pattern, List.of()));
+        return out;
     }
 
     /** Providers grouped by pattern priority. */
@@ -895,6 +920,31 @@ public final class HubState {
                 if (worn >= 0)
                     item = worn;
             }
+            if (pat.inputKind(s) == InputKind.CONSUME && pat.allowSubst && pat.alternativeCount(s) > 0) {
+                // a slot may be filled from several items: what stands in goes first
+                Map<Key, Long> slot = new LinkedHashMap<>();
+                out.set(s, slot);
+                Amount got = Amount.ZERO;
+                boolean known = true;
+                for (StandIns.Take t : job.standIns().take(pat, s, amt, i -> spare(job, pat, i))) {
+                    Key key = env.index().key(t.item());
+                    if (key == null) {
+                        job.standIns().giveBack(pat.inputItem(s), t.item(), t.amount());
+                        known = false;
+                        continue;
+                    }
+                    job.inventory.sub(t.item(), t.amount());
+                    taken.add(t.item(), t.amount());
+                    got = got.add(t.amount());
+                    if (!isVirtual(job, t.item()))
+                        slot.merge(key, t.amount().longValue(), Long::sum);
+                }
+                if (!known || got.compareTo(amt) < 0) {
+                    giveBackStandIns(job, pat, out, env);
+                    return rollback(job, taken);
+                }
+                continue;
+            }
             if (job.inventory.get(item).compareTo(amt) < 0 && pat.allowSubst) {
                 for (int a = 0; a < pat.alternativeCount(s); a++)
                     if (job.inventory.get(pat.alternative(s, a)).compareTo(amt) >= 0) {
@@ -903,8 +953,10 @@ public final class HubState {
                     }
             }
             Key key = env.index().key(item);
-            if (key == null || job.inventory.get(item).compareTo(amt) < 0)
+            if (key == null || job.inventory.get(item).compareTo(amt) < 0) {
+                giveBackStandIns(job, pat, out, env);
                 return rollback(job, taken);
+            }
             job.inventory.sub(item, amt);
             taken.add(item, amt);
             Map<Key, Long> slot = new LinkedHashMap<>();
@@ -922,6 +974,17 @@ public final class HubState {
     private static @Nullable List<@Nullable Map<Key, Long>> rollback(Job job, AmountMap taken) {
         taken.forEach(job.inventory::add);
         return null;
+    }
+
+    /** The substitutes in these slots were not used after all. */
+    private static void giveBackStandIns(Job job, Pattern pat, List<@Nullable Map<Key, Long>> inputs, ExecutionEnv env) {
+        for (int s = 0; s < inputs.size(); s++) {
+            Map<Key, Long> slot = inputs.get(s);
+            if (slot == null)
+                continue;
+            for (Map.Entry<Key, Long> e : slot.entrySet())
+                job.standIns().giveBack(pat.inputItem(s), env.index().idOf(e.getKey()), Amount.of(e.getValue()));
+        }
     }
 
     private void returnInputs(Job job, List<@Nullable Map<Key, Long>> inputs, ExecutionEnv env) {
@@ -1013,21 +1076,10 @@ public final class HubState {
         if (take.signum() <= 0)
             return Amount.ZERO;
         pool.add(item, take);
-        for (Map.Entry<WindowKey, Window> e : windows.entrySet()) {
-            Window w = e.getValue();
-            if (w.lastSendNanos >= 0 && producesItem(e.getKey().pattern(), item))
+        for (Window w : windowsProducing(item))
+            if (w.lastSendNanos >= 0)
                 w.recordRoundTrip(nowNanos - w.lastSendNanos);
-        }
         return take;
-    }
-
-    private boolean producesItem(int pattern, int item) {
-        for (Job j : jobs) {
-            Pattern p = j.snap.pattern(pattern);
-            if (p != null)
-                return p.produces(item);
-        }
-        return false;
     }
 
     /** The job takes what it expects from the pool (jobs take turns: the tick's rotation order). */
@@ -1173,9 +1225,8 @@ public final class HubState {
                 for (Task t : job.tasks)
                     if (job.snap.pattern(t.pattern).produces(item)) {
                         pattern = t.pattern;
-                        for (Map.Entry<WindowKey, Window> e : windows.entrySet())
-                            if (e.getKey().pattern() == t.pattern)
-                                median = Math.max(median, e.getValue().medianRoundTrip());
+                        for (Window w : windowsByPattern.getOrDefault(t.pattern, List.of()))
+                            median = Math.max(median, w.medianRoundTrip());
                     }
                 long threshold = median >= 0 ? Math.max(median * STUCK_RTT_FACTOR, STUCK_MIN_NANOS) : STUCK_DEFAULT_NANOS;
                 long waited = now - since;
@@ -1984,6 +2035,12 @@ public final class HubState {
                             && level.actions().isBlockItem(item)))
                         went = level.actions().drop(cell, item, p.left);
                     yield went;
+                }
+                case InputTargets.RIGHT_CLICK -> {
+                    if (p.key.kind() != Key.Kind.ITEM)
+                        yield 0;
+                    Face face = p.faces.isEmpty() || p.faces.get(0) == null ? m.access.getMachineFace() : p.faces.get(0);
+                    yield level.actions().rightClick(pos, face, p.key, p.left, (k, n) -> m.overflow.merge(k, n, Long::sum));
                 }
                 default -> {
                     // the machine's hatches first (a multiblock's input buses, by the slot number the pattern gives): a material whose

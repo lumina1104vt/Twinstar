@@ -49,7 +49,8 @@ public abstract class GraphView {
     protected static final int MISSING = 0xFFFF9A3C, MISSING_LINE = 0xFF9A6030, FROM_STOCK = 0xFF5AB4FF, MADE = 0xFFB48CFF;
 
     /** Marks hung on a box's top right corner. */
-    protected enum Tab { MISSING, INFINITE, OPEN, CLOSE, LOADING }
+    /** OPEN / CLOSE: the recipes that make the item; USES_OPEN / USES_CLOSE (an up arrow, at the box's left): what it goes into */
+    protected enum Tab { MISSING, INFINITE, OPEN, CLOSE, LOADING, USES_OPEN, USES_CLOSE }
 
     protected final Font font = Minecraft.getInstance().font;
     protected int width, height;
@@ -85,6 +86,10 @@ public abstract class GraphView {
     protected abstract int itemFrame(int item);
 
     protected abstract List<Tab> itemTabs(int item);
+
+    /** The +/- tab of an item was clicked (the view keeps its place). */
+    protected void tabClicked(int item, Tab tab) {
+    }
 
     protected abstract String recipeText(int recipe);
 
@@ -413,10 +418,36 @@ public abstract class GraphView {
             return;
         }
         for (GraphLayout.Node n : layout.all())
+            if (n.kind == GraphLayout.Kind.ITEM) {
+                Tab tab = tabAt(n, wx, wy);
+                if (tab != null) {
+                    tabClicked(n.ref, tab);
+                    return;
+                }
+            }
+        for (GraphLayout.Node n : layout.all())
             if (n.kind == GraphLayout.Kind.ITEM && n.contains(wx, wy)) {
                 itemClicked(n.ref);
                 return;
             }
+    }
+
+    /** The open/close tab of an item box at this world point, laid out as {@link #tabs} draws them. */
+    private @org.jetbrains.annotations.Nullable Tab tabAt(GraphLayout.Node n, double wx, double wy) {
+        int x = n.x + n.w - 3;
+        for (Tab t : itemTabs(n.ref)) {
+            if (t == Tab.USES_OPEN || t == Tab.USES_CLOSE) {
+                if (wx >= n.x + 3 && wx < n.x + 3 + USES_W && wy >= n.y - 4 && wy < n.y + 5)
+                    return t;
+                continue;
+            }
+            int w = t == Tab.MISSING ? 7 : t == Tab.INFINITE ? 13 : 9;
+            x -= w;
+            if ((t == Tab.OPEN || t == Tab.CLOSE) && wx >= x && wx < x + w && wy >= n.y - 4 && wy < n.y + 5)
+                return t;
+            x -= 1;
+        }
+        return null;
     }
 
     /** Centres the view on the item at a readable size. */
@@ -468,7 +499,9 @@ public abstract class GraphView {
             double vx0 = worldX(-20), vy0 = worldY(BAR_H - 20), vx1 = worldX(width + 20), vy1 = worldY(height + 20);
             boolean detail = zoom >= DETAIL_ZOOM;
             // the graph stays between the bar and the side panel (tabs and icons draw high up)
-            g.enableScissor(0, BAR_H, width - rightPanelWidth(), height);
+            // a scissor does not follow the pose: a screen may draw the graph moved down
+            int shift = (int) g.pose().last().pose().m31();
+            g.enableScissor(0, BAR_H + shift, width - rightPanelWidth(), height + shift);
             g.pose().pushPose();
             g.pose().translate(panX, panY, 0);
             g.pose().scale(zoom, zoom, 1);
@@ -977,6 +1010,10 @@ public abstract class GraphView {
     }
 
     /** The marks on the top right corner, right to left, above the item icons. */
+    /** the width of the tab of what an item goes into: an arrow up, then + or - */
+    private static final int USES_W = 15;
+    private static final String[] UP_ARROW = {"..#..", ".###.", "#####", "..#..", "..#.."};
+
     private static void tabs(GuiGraphics g, GraphLayout.Node n, List<Tab> tabs) {
         if (tabs.isEmpty())
             return;
@@ -984,6 +1021,14 @@ public abstract class GraphView {
         g.pose().translate(0, 0, 200);
         int x = n.x + n.w - 3;
         for (Tab t : tabs) {
+            if (t == Tab.USES_OPEN || t == Tab.USES_CLOSE) {
+                int ux = n.x + 3;
+                g.fill(ux, n.y - 4, ux + USES_W, n.y + 5, MADE);
+                g.fill(ux + 1, n.y - 3, ux + USES_W - 1, n.y + 4, BOX);
+                PixelIcon.draw(g, UP_ARROW, ux + 2, n.y - 2, MADE);
+                PixelIcon.draw(g, t == Tab.USES_OPEN ? PixelIcon.PLUS : PixelIcon.MINUS, ux + 8, n.y - 2, MADE);
+                continue;
+            }
             switch (t) {
                 case MISSING -> {
                     x -= 7;

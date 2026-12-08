@@ -43,22 +43,27 @@ public class MarkIcon extends UIElement {
     private final int color;
 
     public MarkIcon(ItemMark mark, int color) {
-        this.pixels = switch (mark) {
+        this.pixels = pixelsOf(mark);
+        this.color = color;
+        layout(layout -> layout.width(7).height(7).flexShrink(0));
+    }
+
+    private static String[] pixelsOf(ItemMark mark) {
+        return switch (mark) {
             case AUTO -> AUTO;
             case AVOID -> AVOID;
             case FREE -> FREE;
             case KEEP -> KEEP;
         };
-        this.color = color;
-        layout(layout -> layout.width(7).height(7).flexShrink(0));
+    }
+
+    /** The mark at (x, y), outside LDLib2. */
+    public static void draw(net.minecraft.client.gui.GuiGraphics g, ItemMark mark, int x, int y, int color) {
+        PixelIcon.draw(g, pixelsOf(mark), x, y, color);
     }
 
     @Override
     public void drawBackgroundAdditional(GUIContext context) {
-        int x = (int) getPositionX(), y = (int) getPositionY();
-        for (int row = 0; row < pixels.length; row++)
-            for (int col = 0; col < pixels[row].length(); col++)
-                if (pixels[row].charAt(col) == '#')
-                    context.graphics.fill(x + col, y + row, x + col + 1, y + row + 1, color);
+        PixelIcon.draw(context.graphics, pixels, (int) getPositionX(), (int) getPositionY(), color);
     }
 }

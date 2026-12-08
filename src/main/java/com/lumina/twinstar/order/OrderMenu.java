@@ -129,6 +129,7 @@ public class OrderMenu extends AEBaseMenu implements ISubMenu {
 
     public void confirm(Request request) {
         if (!isServerSide()) {
+            PlanClock.pressed();
             sendClientAction(CONFIRM, request);
             return;
         }

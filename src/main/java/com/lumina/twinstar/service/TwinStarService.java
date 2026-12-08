@@ -374,9 +374,11 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         });
         if (!first)
             return;
-        for (TwinStarCpu cpu : workingCpus)
+        for (TwinStarCpu cpu : workingCpus) {
+            tellTerminal(cpu, false);
             if (cpu.getLink() != null)
                 cpu.getLink().cancel();
+        }
         workingCpus.clear();
     }
 
@@ -396,6 +398,8 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
                 else
                     host.setParkedJobs(parked);     // a second hub on the grid: its jobs wait with it
             }
+            if (node == jobsNode() && node.getLevel() != null)
+                requests.load(host.getRequestsTag(), node.getLevel().getGameTime(), node.getLevel().registryAccess());
         }
         IBigStorage owned = StorageAdapters.of(node.getOwner());
         if (owned != null)
@@ -412,6 +416,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             hub.forgetAll();
             workingCpus.clear();
             pendingJobs = null;
+            requests.clear();
         }
         hosts.remove(node);
         bigStorages.remove(node);
@@ -422,8 +427,10 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     public void onServerEndTick() {
         if (pendingJobs != null)
             restoreJobs();
-        if (hasHub())
+        if (hasHub()) {
             tickHub();
+            tickRequests();
+        }
         // what the hub holds changes all the time: a save must never find its chunk unchanged,
         // or an older state comes back (items lost, or delivered twice). Once more when it empties.
         boolean holds = hub.holdsAnything();
@@ -434,6 +441,33 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     }
 
     private boolean heldLastTick;
+
+    // ───────────────────────────── stock requests ─────────────────────────────
+
+    private static final int REQUEST_EVERY_TICKS = 10;
+    private int requestTicks;
+
+    /** What the network is asked to keep in stock; saved with the hub's block. */
+    private final com.lumina.twinstar.requests.RequestBook requests =
+            new com.lumina.twinstar.requests.RequestBook(this::jobsNode, this::saveRequests);
+
+    public com.lumina.twinstar.requests.RequestBook requests() {
+        return requests;
+    }
+
+    private void saveRequests() {
+        IGridNode node = jobsNode();
+        if (node != null && node.getLevel() != null && hosts.get(node) != null)
+            hosts.get(node).setRequestsTag(requests.isEmpty() ? null : requests.save(node.getLevel().registryAccess()));
+    }
+
+    private void tickRequests() {
+        IGridNode node = jobsNode();
+        if (node == null || node.getLevel() == null || requests.isEmpty() || ++requestTicks < REQUEST_EVERY_TICKS)
+            return;
+        requestTicks = 0;
+        requests.tick(grid, node.getLevel(), actionSource(), node.getLevel().getGameTime());
+    }
 
     private void tickHub() {
         syncPatterns();
@@ -451,6 +485,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
                     cpu.getLink().cancel();
                 tellTimedOut(job);
             }
+            tellTerminal(cpu, false);
             EngineLog.jobEnded(job, index);
             return true;
         });
@@ -597,6 +632,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
      */
     public Future<ICraftingPlan> beginCalculation(AEKey what, Amount amount, CalculationStrategy strategy,
                                                   Map<AEKey, ItemMark> marks, Map<AEKey, BigInteger> keep) {
+        long entered = System.nanoTime();
         syncPatterns();
         StockSnapshot taken = StockSnapshotter.take(store(), index);
         int target = index.idOf(what);
@@ -623,7 +659,9 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         Amount free = freeCapacity();
         OrderMode mode = strategy == CalculationStrategy.CRAFT_LESS ? OrderMode.BEST_EFFORT : OrderMode.EXACT;
         Set<Integer> machinesHere = machinesOnGrid();
+        long submitted = System.nanoTime();
         return ENGINE.submit(() -> {
+            long begun = System.nanoTime();
             applyPatternChanges();
             theory.applyStock(taken);
             Snapshot snap = flushed(theory.flush(), "下單前");
@@ -642,7 +680,12 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
                         : !a.plan().missingMachines.isEmpty() ? "缺機器" + (a.plan().missing.isEmpty() ? "" : "、缺料") : "缺料";
                 EngineLog.planned(a.plan(), snap, index, mode, outcome, took);
                 planned(what, amount, outcome, took);
-                return new PlanWrapper(a.plan(), snap, index);
+                PlanWrapper made = new PlanWrapper(a.plan(), snap, index);
+                made.stages[0] = submitted - entered;
+                made.stages[1] = begun - submitted;
+                made.stages[2] = t0 - begun;
+                made.stages[3] = took;
+                return made;
             }
             if (r instanceof OrderResult.Rejected rej) {
                 EngineLog.planned(rej.plan(), snap, index, mode,
@@ -884,6 +927,28 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             p.sendSystemMessage(Component.translatable("message.twinstar.forced_timeout", key.getDisplayName()));
     }
 
+    /**
+     * What AE2's own CPUs tell the player who ordered: the terminal pins what is being made until the job is over.
+     * The end is always sent as CANCELLED: FINISHED would add AE2's toast to our own {@link #tellDone done notice}.
+     */
+    private void tellTerminal(TwinStarCpu cpu, boolean started) {
+        Job job = cpu.getJob();
+        CraftingLink link = cpu.getLink();
+        if (job == null || link == null || job.player == null)
+            return;
+        var server = net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer();
+        net.minecraft.server.level.ServerPlayer p = server == null ? null : server.getPlayerList().getPlayer(job.player);
+        AEKey key = index.keyOf(job.plan.target);
+        if (p == null || key == null)
+            return;
+        long amount = job.plan.amount.saturatedLong();
+        var status = started ? appeng.core.network.clientbound.CraftingJobStatusPacket.Status.STARTED
+                : appeng.core.network.clientbound.CraftingJobStatusPacket.Status.CANCELLED;
+        var packet = new appeng.core.network.clientbound.CraftingJobStatusPacket(link.getCraftingID(), key, amount,
+                started ? amount : 0, status);
+        p.connection.send(packet);
+    }
+
     // ───────────────────────────── submit / cancel ─────────────────────────────
 
     /** Only plans this engine made can run here: they contain hub patterns other CPUs cannot run. */
@@ -951,6 +1016,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         CraftingLink link = new CraftingLink(CraftingCpuHelper.generateLinkData(craftId, requester == null, false), cpu);
         cpu.setLink(link);
         workingCpus.add(cpu);
+        tellTerminal(cpu, true);
         EngineLog.jobStarted(job, index);
         if (requester == null)
             return CraftingSubmitResult.successful(null);
@@ -994,6 +1060,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         if (cpu.getLink() != null)
             cpu.getLink().cancel();
         if (job.isFinished()) {
+            tellTerminal(cpu, false);
             workingCpus.remove(cpu);
             EngineLog.jobEnded(job, index);
         }
@@ -1239,6 +1306,102 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             }
         }
         return new NetworkStore(grid.getStorageService().getInventory(), big, actionSource(), endless);
+    }
+
+    /**
+     * Which disks of the grid hold {@code key}: the cells of drives and chests, and the storages other machines mount (the
+     * big ones counted exactly). The same scan {@link #store()} makes, but it keeps where each storage is.
+     */
+    public List<com.lumina.twinstar.usage.StorageHolder> holdersOf(AEKey key) {
+        List<com.lumina.twinstar.usage.StorageHolder> found = new ArrayList<>();
+        IActionSource source = actionSource();
+        for (Class<?> machine : grid.getMachineClasses()) {
+            boolean drive = IChestOrDrive.class.isAssignableFrom(machine);
+            if (!drive && !appeng.api.storage.IStorageProvider.class.isAssignableFrom(machine))
+                continue;
+            for (Object host : grid.getActiveMachines(machine)) {
+                net.minecraft.core.GlobalPos at = com.lumina.bridge.Positions.toMc(com.lumina.twinstar.usage.HostPlaces.placeOf(host));
+                if (host instanceof IChestOrDrive d) {
+                    for (int i = 0; i < d.getCellCount(); i++) {
+                        StorageCell inside = d.getOriginalCellInventory(i);
+                        Item item = d.getCellItem(i);
+                        if (inside == null || item == null)
+                            continue;
+                        boolean listed = new ItemStack(item).is(ENDLESS_CELLS);
+                        addHolder(found, at, new ItemStack(item).getHoverName(), com.lumina.twinstar.usage.StorageHolder.DISK, inside, key, listed, source);
+                    }
+                } else if (host instanceof appeng.api.storage.IStorageProvider provider) {
+                    // a storage bus reads the block it faces: that block is the place, and its name the name
+                    net.minecraft.core.GlobalPos target = host instanceof appeng.parts.storagebus.StorageBusPart bus ? facing(bus) : null;
+                    int kind = target != null ? com.lumina.twinstar.usage.StorageHolder.EXTERNAL : com.lumina.twinstar.usage.StorageHolder.DISK;
+                    net.minecraft.network.chat.Component targetName = target != null ? nameAt(target) : null;
+                    provider.mountInventories(new appeng.api.storage.IStorageMounts() {
+                        @Override
+                        public void mount(MEStorage inventory, int priority) {
+                            net.minecraft.network.chat.Component name = targetName != null ? targetName
+                                    : inventory instanceof StorageCell c ? c.getDescription()
+                                    : net.minecraft.network.chat.Component.literal(inventory.getClass().getSimpleName());
+                            addHolder(found, target != null ? target : at, name, kind, inventory, key, false, source);
+                        }
+                    });
+                }
+            }
+        }
+        return found;
+    }
+
+    /** The block a storage bus part faces, or null when it cannot be told. */
+    private static @Nullable net.minecraft.core.GlobalPos facing(appeng.parts.storagebus.StorageBusPart bus) {
+        net.minecraft.world.level.block.entity.BlockEntity be = bus.getBlockEntity();
+        if (be == null || be.getLevel() == null || bus.getSide() == null)
+            return null;
+        return net.minecraft.core.GlobalPos.of(be.getLevel().dimension(), be.getBlockPos().relative(bus.getSide()));
+    }
+
+    private @Nullable net.minecraft.network.chat.Component nameAt(net.minecraft.core.GlobalPos at) {
+        IGridNode node = jobsNode();
+        net.minecraft.server.level.ServerLevel level = node != null ? node.getLevel() : null;
+        if (level == null || level.getServer() == null)
+            return null;
+        net.minecraft.server.level.ServerLevel there = level.getServer().getLevel(at.dimension());
+        return there != null && there.isLoaded(at.pos()) ? there.getBlockState(at.pos()).getBlock().getName() : null;
+    }
+
+    private static void addHolder(List<com.lumina.twinstar.usage.StorageHolder> into, net.minecraft.core.GlobalPos at,
+                                  net.minecraft.network.chat.Component name, int kind, MEStorage storage, AEKey key, boolean listedEndless,
+                                  IActionSource source) {
+        appeng.api.stacks.KeyCounter counter = new appeng.api.stacks.KeyCounter();
+        storage.getAvailableStacks(counter);
+        java.math.BigInteger amount = java.math.BigInteger.valueOf(counter.get(key));
+        IBigStorage big = StorageAdapters.of(storage);
+        boolean endless = listedEndless && storage.extract(key, 1, Actionable.SIMULATE, source) > 0;
+        if (big != null) {
+            amount = amount.max(big.getAmount(key));
+            endless |= big.isEndless(key);
+        }
+        if (amount.signum() > 0 || endless)
+            into.add(new com.lumina.twinstar.usage.StorageHolder(at, name, amount, endless, kind));
+    }
+
+    /**
+     * The blocks of the grid that hold patterns making {@code key}, each with how many of them do: pattern providers, a hub, and
+     * the blocks of other mods that provide patterns (told apart by where {@link com.lumina.twinstar.usage.HostPlaces} places them).
+     */
+    public List<com.lumina.twinstar.usage.PatternSpot> patternSpotsOf(AEKey key) {
+        NetworkCraftingProviders providers = ((CraftingServiceAccessor) grid.getCraftingService()).twinstar$getCraftingProviders();
+        Map<net.minecraft.core.GlobalPos, Integer> counts = new LinkedHashMap<>();
+        for (IPatternDetails details : providers.getCraftingFor(key))
+            for (ICraftingProvider medium : providers.getMediums(details)) {
+                net.minecraft.core.GlobalPos at = com.lumina.bridge.Positions.toMc(com.lumina.twinstar.usage.HostPlaces.placeOf(medium));
+                if (at != null)
+                    counts.merge(at, 1, Integer::sum);
+            }
+        List<com.lumina.twinstar.usage.PatternSpot> spots = new ArrayList<>(counts.size());
+        counts.forEach((at, n) -> {
+            net.minecraft.network.chat.Component name = nameAt(at);
+            spots.add(new com.lumina.twinstar.usage.PatternSpot(at, name != null ? name : net.minecraft.network.chat.Component.literal("?"), n));
+        });
+        return spots;
     }
 
     @Override

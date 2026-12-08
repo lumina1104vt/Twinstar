@@ -60,6 +60,8 @@ public final class Job {
     final Map<Integer, Amount> contractLeft = new HashMap<>();
     /** read from the plan when first asked (the same after loading a save) */
     private @Nullable OrderGates gates;
+    /** substitutes still to be used up in place of a slot's own item */
+    private @Nullable StandIns standIns;
     /** durability tools: runs used so far per tool item */
     final AmountMap toolUses = new AmountMap();
     /** infinite-source items still to be drawn from the network as the job needs them */
@@ -122,6 +124,12 @@ public final class Job {
         if (gates == null)
             gates = new OrderGates(plan.contracts, snap, plan.patternTimes.keys());
         return gates;
+    }
+
+    StandIns standIns() {
+        if (standIns == null)
+            standIns = new StandIns(plan.standIns);
+        return standIns;
     }
 
     Job(long id, Plan plan, Snapshot snap, long nowNanos) {

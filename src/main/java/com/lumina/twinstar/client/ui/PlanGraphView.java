@@ -29,6 +29,8 @@ public class PlanGraphView extends GraphView {
     /** the whole plan, and whether only what leads from a missing item is shown of it */
     private PlanGraph whole = PlanGraph.EMPTY;
     private boolean onlyMissing;
+    /** the items whose recipes are shown: the target's always, the rest when opened (the way to a shortage is opened at first) */
+    private final java.util.Set<AEKey> opened = new java.util.HashSet<>();
 
     public PlanGraphView(PlanMenu menu, Runnable back) {
         super(back);
@@ -44,12 +46,14 @@ public class PlanGraphView extends GraphView {
         shown = view;
         whole = view == null ? PlanGraph.EMPTY : view.graph();
         onlyMissing &= whole.hasMissing();
-        show();
+        opened.clear();
+        opened.addAll(whole.missingPath());
+        show(false);
     }
 
-    private void show() {
-        graph = onlyMissing ? whole.missingOnly() : whole;
-        setGraph(shown == null ? null : graph, false);
+    private void show(boolean sameGraph) {
+        graph = onlyMissing ? whole.missingOnly() : whole.folded(opened);
+        setGraph(shown == null ? null : graph, sameGraph);
     }
 
     @Override
@@ -62,7 +66,7 @@ public class PlanGraphView extends GraphView {
     @Override
     protected void barSwitched() {
         onlyMissing = !onlyMissing;
-        show();
+        show(false);
     }
 
     @Override
@@ -119,7 +123,27 @@ public class PlanGraphView extends GraphView {
             tabs.add(Tab.MISSING);
         if (it.infinite())
             tabs.add(Tab.INFINITE);
+        // the target shows its recipes always; the others fold, and open with their tab (not in the view of what is missing)
+        if (!onlyMissing && item != 0 && wholeIndex(it.key()) >= 0 && whole.isMade(wholeIndex(it.key())))
+            tabs.add(opened.contains(it.key()) ? Tab.CLOSE : Tab.OPEN);
         return tabs;
+    }
+
+    private int wholeIndex(AEKey key) {
+        for (int i = 0; i < whole.items().size(); i++)
+            if (whole.items().get(i).key().equals(key))
+                return i;
+        return -1;
+    }
+
+    @Override
+    protected void tabClicked(int item, Tab tab) {
+        if (tab != Tab.OPEN && tab != Tab.CLOSE)
+            return;
+        AEKey key = graph().items().get(item).key();
+        if (!opened.remove(key))
+            opened.add(key);
+        show(true);
     }
 
     @Override

@@ -56,7 +56,7 @@ class JobMemoryTest {
                 patternTimes.set(i % Math.max(1, snap.patternCount()), Amount.of(3000 + i));
         }
         Plan plan = Plan.restore(1000, Amount.of(1000), patternTimes, pulled, new AmountMap(), leftover, Amount.of(100_000), Map.of(), Map.of(),
-                List.of());
+                List.of(), Map.of());
         Job job = new Job(1, plan, snap, 0, Amount.of(100_000));
         pulled.forEach(job.inventory::add);
         for (int i = 0; i < kinds; i += 5) {
