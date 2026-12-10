@@ -103,6 +103,7 @@ public class TheoryScreen extends Screen implements KeyHover {
         graphics.pose().pushPose();
         graphics.pose().translate(0, top, 0);
         view.render(graphics, mouseX, mouseY - top);
+        graphics.pose().translate(0, 0, 310);   // the view overlay (search frame) is drawn at z 300 and would cover the text
         search.render(graphics, mouseX, mouseY - top, partialTick);
         graphics.pose().popPose();
         if (tabs != null) {

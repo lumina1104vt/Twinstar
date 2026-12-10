@@ -8,6 +8,7 @@ public final class ExecutionSettings {
     private static volatile long guiPollTicks = 1, toolDelayTicks = 1;
     private static volatile long forcedIdleSeconds = 30 * 60;
     private static volatile int maxForcedJobs = 4;
+    private static volatile boolean cpuReport = true;
 
     private ExecutionSettings() {
     }
@@ -21,6 +22,15 @@ public final class ExecutionSettings {
     public static void setForced(long idleSeconds, int maxJobs) {
         forcedIdleSeconds = Math.max(10, idleSeconds);
         maxForcedJobs = Math.max(1, maxJobs);
+    }
+
+    /** Whether the server measures and sends the memory and speed panel of the crafting status screens. */
+    public static void setCpuReport(boolean on) {
+        cpuReport = on;
+    }
+
+    public static boolean cpuReport() {
+        return cpuReport;
     }
 
     public static long forcedIdleNanos() {

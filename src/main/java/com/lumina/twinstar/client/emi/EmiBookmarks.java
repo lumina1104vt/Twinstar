@@ -36,7 +36,8 @@ public final class EmiBookmarks {
             FluidStack stack = fluid.toStack(FluidType.BUCKET_VOLUME);
             return EmiStack.of(stack.getFluid(), stack.getTag(), FluidType.BUCKET_VOLUME);
         }
-        return null;
+        var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
+        return shown.isEmpty() ? null : EmiStack.of(shown);
     }
 
     /** The keys that were new among the favourites. */

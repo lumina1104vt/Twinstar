@@ -172,7 +172,10 @@ public final class JeiCollector {
     private static @Nullable GenericStack stackOf(ITypedIngredient<?> t) {
         Optional<ItemStack> item = t.getIngredient(VanillaTypes.ITEM_STACK);
         if (item.isPresent() && !item.get().isEmpty())
-            return new GenericStack(AEItemKey.of(item.get()), item.get().getCount());
+        {
+            var form = com.lumina.twinstar.client.KeyForms.keyOf(item.get());
+            return new GenericStack(form != null ? form : AEItemKey.of(item.get()), item.get().getCount());
+        }
         Optional<FluidStack> fluid = t.getIngredient(ForgeTypes.FLUID_STACK);
         if (fluid.isPresent() && !fluid.get().isEmpty())
             return new GenericStack(AEFluidKey.of(fluid.get()), fluid.get().getAmount());

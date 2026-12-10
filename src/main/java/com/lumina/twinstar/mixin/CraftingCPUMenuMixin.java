@@ -75,7 +75,7 @@ public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFro
     @Inject(method = {"broadcastChanges", "m_38946_"}, at = @At("HEAD"))
     private void twinstar$broadcastChanges(CallbackInfo ci) {
         if (isServerSide() && twinstar$cpu != null) {
-            if (twinstar$reportTicks++ % 20 == 0 && getPlayer() instanceof net.minecraft.server.level.ServerPlayer player)
+            if (com.lumina.twinstar.algorithm.execution.ExecutionSettings.cpuReport() && twinstar$reportTicks++ % 20 == 0 && getPlayer() instanceof net.minecraft.server.level.ServerPlayer player)
                 // memory and speed of the hub's data: once a second is plenty
                 com.lumina.twinstar.TwinNet.toPlayer(player, new CpuReportPacket(containerId, twinstar$cpu.report()));
             var status = twinstar$cpu.createStatus(key -> twinstar$serials.computeIfAbsent(key, k -> twinstar$nextSerial++));

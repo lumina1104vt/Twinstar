@@ -114,12 +114,38 @@ public class TheoryGraphView extends GraphView {
             if (map != null && !text.isEmpty())
                 for (int i = 0; i < map.items().size(); i++) {
                     AEKey k = map.items().get(i).key();
-                    if (AEKeyRendering.getDisplayName(k).getString().toLowerCase(Locale.ROOT).contains(text)
+                    if (nameMatches(AEKeyRendering.getDisplayName(k).getString(), text)
                             || k.getId().toString().contains(text))
                         found.add(i);
                 }
             results = found;
             scrollResults(resultScroll);
+        }
+    }
+
+    /** JECharacters' pinyin matcher when that mod is installed (looked up once); null otherwise. */
+    private static final java.lang.invoke.MethodHandle PINYIN = findPinyin();
+
+    private static @Nullable java.lang.invoke.MethodHandle findPinyin() {
+        try {
+            var type = java.lang.invoke.MethodType.methodType(boolean.class, String.class, CharSequence.class);
+            return java.lang.invoke.MethodHandles.publicLookup()
+                    .findStatic(Class.forName("me.towdium.jecharacters.utils.Match"), "contains", type);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Plain text match, plus pinyin (full, initials) through JECharacters when present. */
+    private static boolean nameMatches(String name, String text) {
+        if (name.toLowerCase(Locale.ROOT).contains(text))
+            return true;
+        if (PINYIN == null)
+            return false;
+        try {
+            return (boolean) PINYIN.invokeExact(name, (CharSequence) text);
+        } catch (Throwable t) {
+            return false;
         }
     }
 

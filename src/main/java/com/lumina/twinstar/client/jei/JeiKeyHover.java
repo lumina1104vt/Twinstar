@@ -51,6 +51,9 @@ final class JeiKeyHover implements IGlobalGuiHandler {
             if (key instanceof AEFluidKey fluid)
                 return rt.getIngredientManager().createClickableIngredient(ForgeTypes.FLUID_STACK, fluid.toStack(FluidType.BUCKET_VOLUME), area, true)
                         .map(c -> c);
+            var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
+            if (!shown.isEmpty())
+                return rt.getIngredientManager().createClickableIngredient(VanillaTypes.ITEM_STACK, shown, area, true).map(c -> c);
         } catch (LinkageError e) {
             // a JEI without this call: say it once, and leave JEI's own input alone
             failed = true;
