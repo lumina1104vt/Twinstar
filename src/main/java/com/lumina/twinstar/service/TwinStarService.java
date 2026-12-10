@@ -42,6 +42,7 @@ import com.lumina.twinstar.algorithm.execution.Job;
 import com.lumina.twinstar.algorithm.execution.JobStore;
 import com.lumina.twinstar.platform.Ae2SaveCodec;
 import com.lumina.twinstar.algorithm.model.Amount;
+import com.lumina.twinstar.algorithm.model.AmountMap;
 import com.lumina.twinstar.metrics.HubReport;
 import com.lumina.twinstar.metrics.PlanStats;
 import com.lumina.twinstar.metrics.TheoryReport;
@@ -1096,13 +1097,21 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
 
     // ───────────────────────────── queries ─────────────────────────────
 
+    /** The real recipes of crafting patterns the hub finishes itself (off unless the mod's config asks for it). */
+    private @Nullable com.lumina.twinstar.algorithm.execution.RealCrafting realCrafting() {
+        if (!ExecutionSettings.realCrafting() || !(grid.getPivot() != null && grid.getPivot().getLevel() instanceof net.minecraft.server.level.ServerLevel level))
+            return null;
+        return new AeRealCrafting(index, level);
+    }
+
     private ExecutionEnv env() {
         ITwinStarHost host = getHost();
         CraftingService crafting = (CraftingService) grid.getCraftingService();
         BigInteger p = getParallelism();
         Amount parallelism = p == null ? null : Amount.of(p.max(BigInteger.ONE));
         return new ExecutionEnv(index, store(), com.lumina.twinstar.platform.Ae2Adapters.power(energy), host != null ? host.getHostEnergySource() : null,
-                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS);
+                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS,
+                realCrafting());
     }
 
     /**

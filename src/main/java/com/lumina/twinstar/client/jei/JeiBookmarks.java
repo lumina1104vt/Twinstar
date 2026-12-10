@@ -48,6 +48,11 @@ public final class JeiBookmarks {
             typed = ingredients.createTypedIngredient(VanillaTypes.ITEM_STACK, item.toStack(), true);
         else if (key instanceof AEFluidKey fluid)
             typed = ingredients.createTypedIngredient(NeoForgeTypes.FLUID_STACK, fluid.toStack(FluidType.BUCKET_VOLUME), true);
+        else {
+            var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
+            if (!shown.isEmpty())
+                typed = ingredients.createTypedIngredient(VanillaTypes.ITEM_STACK, shown, true);
+        }
         return typed.orElse(null);
     }
 }

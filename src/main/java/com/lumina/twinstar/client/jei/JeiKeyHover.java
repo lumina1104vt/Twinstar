@@ -45,6 +45,9 @@ final class JeiKeyHover implements IGlobalGuiHandler {
             return factory.createBuilder(VanillaTypes.ITEM_STACK, item.toStack()).buildWithArea(area);
         if (key instanceof AEFluidKey fluid)
             return factory.createBuilder(NeoForgeTypes.FLUID_STACK, fluid.toStack(FluidType.BUCKET_VOLUME)).buildWithArea(area);
+        var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
+        if (!shown.isEmpty())
+            return factory.createBuilder(VanillaTypes.ITEM_STACK, shown).buildWithArea(area);
         return Optional.empty();
     }
 }

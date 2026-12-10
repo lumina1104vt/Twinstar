@@ -10,6 +10,7 @@
     "ProviderStateMixin",
     "CraftingCPUMenuMixin",
     "CraftAmountMenuMixin",
+    "CraftConfirmMenuMixin",
     "CraftingStatusEntryMixin",
     "GenericStackInvMixin",
     "InterfaceLogicMixin",

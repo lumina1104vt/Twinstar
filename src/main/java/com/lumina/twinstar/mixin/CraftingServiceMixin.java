@@ -39,6 +39,35 @@ public abstract class CraftingServiceMixin {
     @Final
     private IGrid grid;
 
+    @Shadow
+    @Final
+    private appeng.me.service.helpers.NetworkCraftingProviders craftingProviders;
+
+    /**
+     * What AE2's own planning (and any other mod's CPU that asks the service) sees of the patterns kept in a hub: only the crafting-table
+     * ones, which the hub crafts at once when they are pushed to it. Its other patterns are for the twin-star engine alone, which reads the
+     * provider registry itself, so they are left out here and no other CPU plans a route through a pattern it could never send.
+     */
+    @com.llamalad7.mixinextras.injector.ModifyReturnValue(method = "getCraftingFor", at = @At("RETURN"))
+    private java.util.Collection<appeng.api.crafting.IPatternDetails> twinstar$hubPatternsForOthers(
+            java.util.Collection<appeng.api.crafting.IPatternDetails> patterns) {
+        if (patterns.isEmpty() || !twinstar$service().hasHub())
+            return patterns;
+        java.util.List<appeng.api.crafting.IPatternDetails> kept = new java.util.ArrayList<>(patterns.size());
+        for (appeng.api.crafting.IPatternDetails details : patterns) {
+            boolean usable = details instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+            if (!usable)
+                for (appeng.api.networking.crafting.ICraftingProvider medium : craftingProviders.getMediums(details))
+                    if (!(medium instanceof com.lumina.twinstar.host.ITwinStarHost)) {
+                        usable = true;     // a provider that is not a hub holds it too
+                        break;
+                    }
+            if (usable)
+                kept.add(details);
+        }
+        return kept;
+    }
+
     @Unique
     private TwinStarService twinstar$service() {
         return (TwinStarService) grid.getService(ITwinStarService.class);
@@ -58,7 +87,7 @@ public abstract class CraftingServiceMixin {
                                                     Operation<Future<ICraftingPlan>> original) {
         var service = twinstar$service();
         IActionSource source = simRequester != null ? simRequester.getActionSource() : null;
-        boolean byPlayer = source != null && source.player().isPresent();
+        boolean byPlayer = source != null && source.player().isPresent() && !com.lumina.twinstar.service.HubForced.active();
         if (service.hasHub() && amount > 0 && !byPlayer)
             return service.beginCalculation(what, amount, strategy);
         return original.call(level, simRequester, what, amount, strategy);

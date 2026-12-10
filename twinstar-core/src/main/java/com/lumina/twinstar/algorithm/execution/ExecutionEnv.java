@@ -19,9 +19,11 @@ import java.util.function.Function;
  * @param machines        the machine access interfaces on the grid
  * @param parallelism     white hole: runs per tick each job may send in total, any size; null = unlimited
  * @param tickBudgetNanos compute budget for the whole hub tick
+ * @param crafting        runs the real recipes of crafting patterns the hub finishes itself, or null (the pattern's own lists are used)
  */
 public record ExecutionEnv(KeyIndex index, Stock store, Power energy,
                            @Nullable ITwinStarEnergySource hubEnergy,
                            PatternSites providers, List<? extends IMachine> machines,
-                           @Nullable Amount parallelism, long nowNanos, long tickBudgetNanos) {
+                           @Nullable Amount parallelism, long nowNanos, long tickBudgetNanos,
+                           @Nullable RealCrafting crafting) {
 }

@@ -473,8 +473,10 @@ public final class HubState {
                 }
             }
             if (pat.where == PatternLocation.HUB_INTERNAL) {
-                consume(job, pat, n);
-                produce(job, pat, n);   // later tasks may become ready within this tick
+                if (!realRun(job, pat, n, env)) {
+                    consume(job, pat, n);
+                    produce(job, pat, n);   // later tasks may become ready within this tick
+                }
             } else {
                 Amount asked = n;
                 long dispatchStart = System.nanoTime();
@@ -661,6 +663,196 @@ public final class HubState {
     }
 
     // ───────────────────────────── hub-internal runs ─────────────────────────────
+
+    /**
+     * A crafting pattern finished by the black hole with its recipe run for real: what each slot gives up is whatever the job actually
+     * held (a stand-in as well as the item the pattern names), runs that use the same items are made together, and the products and
+     * what the recipe leaves behind (a worn tool, a bucket) are what the recipe says, not what the pattern was written with.
+     *
+     * @return false when this is not possible (no real crafting here, or not a crafting pattern); nothing was changed then
+     */
+    private boolean realRun(Job job, Pattern pat, Amount n, ExecutionEnv env) {
+        RealCrafting crafting = env.crafting();
+        if (crafting == null || pat.source() == null || !crafting.handles(pat.source()) || n.compareTo(1_000_000L) > 0)
+            return false;
+        int slots = pat.inputCount();
+        // one run with the items the pattern names tells which slots wear (the recipe gives the same tool back, worn)
+        int[] probe = new int[slots];
+        for (int s = 0; s < slots; s++)
+            probe[s] = pat.inputItem(s);
+        RealCrafting.Outcome first = crafting.craft(pat.source(), probe);
+        if (first == null)
+            return false;
+        boolean[] wears = new boolean[slots];
+        boolean any = false;
+        for (int s = 0; s < slots; s++)
+            if (pat.inputKind(s) == InputKind.CONSUME && pat.inputAmount(s).compareTo(1L) == 0 && crafting.worn(probe[s], first) >= 0)
+                any = wears[s] = true;
+        if (any && n.compareTo(20_000L) <= 0)
+            return realRunWorn(job, pat, n, env, wears);
+        // per slot: pieces of (item, how many runs use it); a slot that is not used up shows the item the pattern names
+        List<List<StandIns.Take>> pieces = new ArrayList<>();
+        Amount[] left = new Amount[slots];
+        for (int s = 0; s < slots; s++) {
+            List<StandIns.Take> slot = new ArrayList<>();
+            Amount per = pat.inputAmount(s);
+            if (pat.inputKind(s) == InputKind.CONSUME && per.signum() > 0) {
+                for (StandIns.Take t : job.standIns().take(pat, s, per.mul(n), item -> spare(job, pat, item))) {
+                    removeFromJob(job, t.item(), t.amount());
+                    Amount runs = t.amount().div(per);
+                    Amount rest = t.amount().sub(runs.mul(per));
+                    if (rest.signum() > 0) {
+                        job.inventory.add(t.item(), rest);     // not enough for another run: stays
+                        notifyItem(job, t.item());
+                    }
+                    if (runs.signum() > 0)
+                        slot.add(new StandIns.Take(t.item(), runs));
+                }
+            } else {
+                slot.add(new StandIns.Take(pat.inputItem(s), n));
+            }
+            pieces.add(slot);
+            left[s] = slot.isEmpty() ? Amount.ZERO : slot.get(0).amount();
+        }
+        int[] at = new int[slots];
+        Amount remaining = n;
+        for (int guard = 0; remaining.signum() > 0 && guard < 100_000; guard++) {
+            Amount chunk = remaining;
+            int[] items = new int[slots];
+            boolean broke = false;
+            for (int s = 0; s < slots && !broke; s++) {
+                if (at[s] >= pieces.get(s).size()) {
+                    broke = true;
+                    break;
+                }
+                items[s] = pieces.get(s).get(at[s]).item();
+                if (pat.inputKind(s) == InputKind.CONSUME)
+                    chunk = chunk.min(left[s]);
+            }
+            if (broke || chunk.signum() <= 0)
+                break;
+            RealCrafting.Outcome made = crafting.craft(pat.source(), items);
+            if (debug != null)
+                debug.accept("[雙星] " + (made == null ? "真合成沒找到配方，改用樣板寫的結果：" : "真合成 ×" + chunk + "：") + nameOf(pat, env));
+            if (made == null) {
+                produce(job, pat, chunk);       // the recipe does not take these items: the pattern's own outputs
+            } else {
+                for (int i = 0; i < made.items().length; i++) {
+                    Amount total = made.amounts()[i].mul(chunk);
+                    if (total.signum() > 0) {
+                        job.inventory.add(made.items()[i], total);
+                        notifyItem(job, made.items()[i]);
+                    }
+                }
+            }
+            for (int s = 0; s < slots; s++)
+                if (pat.inputKind(s) == InputKind.CONSUME) {
+                    left[s] = left[s].sub(chunk);
+                    if (left[s].signum() <= 0 && ++at[s] < pieces.get(s).size())
+                        left[s] = pieces.get(s).get(at[s]).amount();
+                }
+            remaining = remaining.sub(chunk);
+        }
+        if (remaining.signum() > 0)
+            produce(job, pat, remaining);     // what could not be run for real: the pattern's own outputs
+        return true;
+    }
+
+    /**
+     * Runs of a crafting pattern one after another when a tool in it wears (the recipe gives back the same tool in another state of wear):
+     * the one tool is used again and again until the recipe leaves none, and only then is another taken, as a player at a crafting table
+     * would do. What is made and left behind is as the recipe says each time.
+     */
+    private boolean realRunWorn(Job job, Pattern pat, Amount n, ExecutionEnv env, boolean[] wears) {
+        RealCrafting crafting = env.crafting();
+        int slots = pat.inputCount();
+        // the other slots give up their items run by run, as in realRun
+        List<List<StandIns.Take>> pieces = new ArrayList<>();
+        Amount[] left = new Amount[slots];
+        int[] at = new int[slots];
+        for (int s = 0; s < slots; s++) {
+            List<StandIns.Take> slot = new ArrayList<>();
+            Amount per = pat.inputAmount(s);
+            if (!wears[s] && pat.inputKind(s) == InputKind.CONSUME && per.signum() > 0) {
+                for (StandIns.Take t : job.standIns().take(pat, s, per.mul(n), item -> spare(job, pat, item))) {
+                    removeFromJob(job, t.item(), t.amount());
+                    Amount runs = t.amount().div(per);
+                    Amount rest = t.amount().sub(runs.mul(per));
+                    if (rest.signum() > 0)
+                        job.inventory.add(t.item(), rest);
+                    if (runs.signum() > 0)
+                        slot.add(new StandIns.Take(t.item(), runs));
+                }
+            }
+            pieces.add(slot);
+            left[s] = slot.isEmpty() ? Amount.ZERO : slot.get(0).amount();
+        }
+        int[] current = new int[slots];
+        java.util.Arrays.fill(current, -1);
+        Map<Integer, Amount> made = new java.util.LinkedHashMap<>();
+        long total = n.saturatedLong();
+        long done = 0;
+        for (; done < total; done++) {
+            int[] items = new int[slots];
+            boolean short_ = false;
+            for (int s = 0; s < slots && !short_; s++) {
+                if (wears[s]) {
+                    if (current[s] < 0) {
+                        List<StandIns.Take> take = job.standIns().take(pat, s, pat.inputAmount(s), item -> spare(job, pat, item));
+                        if (take.isEmpty()) {
+                            short_ = true;
+                            break;
+                        }
+                        removeFromJob(job, take.get(0).item(), take.get(0).amount());
+                        current[s] = take.get(0).item();
+                    }
+                    items[s] = current[s];
+                } else if (pat.inputKind(s) == InputKind.CONSUME) {
+                    if (at[s] >= pieces.get(s).size()) {
+                        short_ = true;
+                        break;
+                    }
+                    items[s] = pieces.get(s).get(at[s]).item();
+                    left[s] = left[s].sub(Amount.ONE);
+                    if (left[s].signum() <= 0 && ++at[s] < pieces.get(s).size())
+                        left[s] = pieces.get(s).get(at[s]).amount();
+                } else {
+                    items[s] = pat.inputItem(s);
+                }
+            }
+            if (short_)
+                break;
+            RealCrafting.Outcome outcome = crafting.craft(pat.source(), items);
+            boolean[] kept = new boolean[outcome == null ? 0 : outcome.items().length];
+            for (int s = 0; s < slots; s++)
+                if (wears[s]) {
+                    int worn = outcome == null ? -1 : crafting.worn(items[s], outcome);
+                    current[s] = worn < 0 ? -1 : outcome.items()[worn];     // none left: the tool is gone, the next run takes another
+                    if (worn >= 0)
+                        kept[worn] = true;
+                }
+            if (outcome == null) {
+                for (int o = 0; o < pat.outputCount(); o++)
+                    made.merge(pat.outputItem(o), pat.outputAmount(o), Amount::add);
+                continue;
+            }
+            for (int i = 0; i < outcome.items().length; i++)
+                if (!kept[i] && outcome.amounts()[i].signum() > 0)
+                    made.merge(outcome.items()[i], outcome.amounts()[i], Amount::add);
+        }
+        for (int s = 0; s < slots; s++)
+            if (current[s] >= 0)
+                made.merge(current[s], Amount.ONE, Amount::add);     // the tool in use goes back with what was made
+        made.forEach((item, amount) -> {
+            job.inventory.add(item, amount);
+            notifyItem(job, item);
+        });
+        if (debug != null)
+            debug.accept("[雙星] 真合成（工具連續磨損）×" + done + "：" + nameOf(pat, env));
+        if (done < total)
+            produce(job, pat, Amount.of(total - done));     // what could not be run for real: the pattern's own outputs
+        return true;
+    }
 
     private void consume(Job job, Pattern pat, Amount n) {
         for (int s = 0; s < pat.inputCount(); s++) {
